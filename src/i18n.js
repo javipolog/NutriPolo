@@ -957,6 +957,8 @@ export const TRANSLATIONS = {
 
     // App shell (v1.10.1)
     whats_new_title:         'Novedades en NutriPolo v{version}',
+    whats_new_copy_title:          'Copia solo las secciones que quieras',
+    whats_new_copy_desc:           'Al copiar el contenido de otra planificación (en Datos generales) ahora eliges qué secciones copiar: desayunos, menú, cantidades, productos… Solo se sustituyen las que marques; el resto de la planificación se queda como está. Además, desaparece el campo «Supermercado» y el PDF ya no lo menciona en Productos.',
     whats_new_drive_title:         'Copia de tus datos en Google Drive',
     whats_new_drive_desc:          'Unos minutos después de cada cambio se guarda una copia en tu Google Drive, en la carpeta «NutriPolo - Copias de seguridad», y se guardan 30 días. Para activarla, vuelve a conectar Google (te lo pide el aviso del Inicio) y permite el acceso a Drive. Se restaura desde Ajustes → Datos y copias.',
     whats_new_safety_title:        'Tus datos, más protegidos',
@@ -2564,6 +2566,8 @@ export const TRANSLATIONS = {
 
     // App shell (v1.10.1)
     whats_new_title:         'Novetats a NutriPolo v{version}',
+    whats_new_copy_title:          'Copia només les seccions que vulguis',
+    whats_new_copy_desc:           "En copiar el contingut d'una altra planificació (a Dades generals) ara tries quines seccions copiar: esmorzars, menú, quantitats, productes… Només se substitueixen les que marquis; la resta de la planificació es queda com està. A més, desapareix el camp «Supermercat» i el PDF ja no l'esmenta a Productes.",
     whats_new_drive_title:         'Còpia de les teves dades a Google Drive',
     whats_new_drive_desc:          "Uns minuts després de cada canvi es desa una còpia al teu Google Drive, a la carpeta «NutriPolo - Copias de seguridad», i es guarden 30 dies. Per activar-la, torna a connectar Google (t'ho demana l'avís de l'Inici) i permet l'accés a Drive. Es restaura des d'Ajustos → Dades i còpies.",
     whats_new_safety_title:        'Les teves dades, més protegides',
@@ -4173,6 +4177,8 @@ export const TRANSLATIONS = {
 
     // App shell (v1.10.1)
     whats_new_title:         'What\'s new in NutriPolo v{version}',
+    whats_new_copy_title:          'Copy only the sections you want',
+    whats_new_copy_desc:           'When you copy content from another meal plan (in General) you now choose which sections to copy: breakfasts, menu, portions, products… Only the ones you tick are replaced; the rest of the plan stays as it is. The "Supermarket" field is gone, and the PDF no longer mentions it under Products.',
     whats_new_drive_title:         'A copy of your data in Google Drive',
     whats_new_drive_desc:          'A few minutes after every change a copy is saved in your Google Drive, in the "NutriPolo - Copias de seguridad" folder, and 30 days are kept. To turn it on, reconnect Google (the notice on the Dashboard asks you) and allow Drive access. Restore it from Settings → Data and backups.',
     whats_new_safety_title:        'Your data, better protected',
