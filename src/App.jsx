@@ -15,7 +15,7 @@ import { countPendingReminders } from './components/RemindersPanel';
 // ============================================
 // WHAT'S NEW MODAL
 // ============================================
-const APP_VERSION = '1.20.1';
+const APP_VERSION = '1.21.0';
 
 const WhatsNewModal = () => {
   const [open, setOpen] = useState(false);
@@ -37,6 +37,7 @@ const WhatsNewModal = () => {
     <Modal open={open} onClose={handleClose} title={t.whats_new_title.replace('{version}', APP_VERSION)} size="sm">
       <div className="space-y-4">
         {[
+          [Receipt, 'whats_new_invoice'],
           [Copy, 'whats_new_copy'],
         ].map(([Icon, key]) => (
           <div key={key} className="flex items-start gap-3 p-3 bg-wellness-50 border border-wellness-200 rounded-soft">
