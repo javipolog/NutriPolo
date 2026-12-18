@@ -2826,7 +2826,7 @@ dependencies = [
 
 [[package]]
 name = "nutripolo-app"
-version = "1.20.1"
+version = "1.21.0"
 dependencies = [
  "aes-gcm",
  "argon2",
