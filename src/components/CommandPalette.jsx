@@ -1,21 +1,23 @@
-import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
-import { clientMatcher, foldText } from '../services/search';
+import React, { useState, useEffect, useLayoutEffect, useRef, useMemo, useCallback } from 'react';
+import { clientMatcher, matchesText, foldRange } from '../services/search';
 import { Search, Home, Calendar, Users, ClipboardList, Apple, BookOpen, Receipt, Package, Settings, ArrowRight, Leaf, X, RefreshCw, Inbox } from 'lucide-react';
 import useStore, { formatCurrency, formatDateShort } from '../stores/store';
 import { googleCalendar, formatSyncStats, formatSyncErrors, shortGcalError } from '../services/googleCalendarService';
 import { useT, plural } from '../i18n';
 import { useToast } from './UI';
+import { invoiceClientName } from '../services/invoicing';
+import { PLAN_STATUS_LABEL } from '../services/planStatus';
 
 const highlight = (value, query) => {
   const text = value == null ? '' : String(value);
   if (!query) return text;
-  const idx = text.toLowerCase().indexOf(query.toLowerCase());
-  if (idx === -1) return text;
+  const range = foldRange(text, query);
+  if (!range) return text;
   return (
     <>
-      {text.slice(0, idx)}
-      <mark className="bg-wellness-100 text-wellness-600 rounded">{text.slice(idx, idx + query.length)}</mark>
-      {text.slice(idx + query.length)}
+      {text.slice(0, range[0])}
+      <mark className="bg-wellness-100 text-wellness-600 rounded">{text.slice(...range)}</mark>
+      {text.slice(range[1])}
     </>
   );
 };
@@ -28,6 +30,7 @@ export const CommandPalette = ({ open, onClose }) => {
   const patientSuggestions = useStore(s => s.patientSuggestions);
   const config = useStore(s => s.config);
   const setCurrentView = useStore(s => s.setCurrentView);
+  const openView = useStore(s => s.openView);
   const setPlansSection = useStore(s => s.setPlansSection);
   const setSelectedClientId = useStore(s => s.setSelectedClientId);
 
@@ -78,21 +81,22 @@ export const CommandPalette = ({ open, onClose }) => {
       : []),
   ], [t, config.googleCalendar?.connected, inboxDescription]);
 
-  useEffect(() => {
+  // Before painting: what is typed right after Ctrl+K must not be lost
+  useLayoutEffect(() => {
     if (open) {
       setQuery('');
       setActiveIdx(0);
-      setTimeout(() => inputRef.current?.focus(), 50);
+      inputRef.current?.focus();
     }
   }, [open]);
 
   const results = useMemo(() => {
-    const q = query.trim().toLowerCase();
+    const q = query.trim();
+    const matches = matchesText(q);
+    const newestFirst = (a, b) => (b.fecha || b.fechaInicio || '').localeCompare(a.fecha || a.fechaInicio || '');
     const items = [];
 
-    const matchedSections = SECTIONS.filter(s =>
-      !q || s.label.toLowerCase().includes(q) || s.description.toLowerCase().includes(q)
-    );
+    const matchedSections = SECTIONS.filter(s => matches(s.label, s.description));
     if (matchedSections.length > 0) {
       items.push({ type: 'group', label: t.cmd_group_sections });
       matchedSections.forEach(s => items.push({ type: 'section', ...s }));
@@ -111,54 +115,49 @@ export const CommandPalette = ({ open, onClose }) => {
       }
 
       const clientsById = new Map(clients.map(x => [x.id, x]));
-      const foldedQ = foldText(q);
       const matchedConsultations = consultations
-        .filter(c => foldText(clientsById.get(c.clienteId)?.nombre).includes(foldedQ) || (c.fecha || '').includes(q))
+        .filter(c => matches(clientsById.get(c.clienteId)?.nombre, c.fecha))
+        .sort(newestFirst)
         .slice(0, 3);
       if (matchedConsultations.length > 0) {
         items.push({ type: 'group', label: t.tab_consultations });
         matchedConsultations.forEach(c => {
-          const client = clients.find(x => x.id === c.clienteId);
+          const client = clientsById.get(c.clienteId);
           items.push({
             type: 'consultation', id: c.id,
             label: client?.nombre || t.calendar_no_client,
-            description: `${formatDateShort(c.fecha)} · ${c.tipo || ''} · ${c.estado}`,
+            description: `${formatDateShort(c.fecha)} · ${c.tipo || t.consultation_default} · ${t[`status_${c.estado}`] || c.estado}`,
             data: c,
           });
         });
       }
 
       const matchedPlans = nutritionPlans
-        .filter(p => {
-          const client = clients.find(x => x.id === p.clienteId);
-          return (p.nombre || '').toLowerCase().includes(q) || (client?.nombre || '').toLowerCase().includes(q);
-        })
+        .filter(p => matches(p.nombre, clientsById.get(p.clienteId)?.nombre))
+        .sort(newestFirst)
         .slice(0, 3);
       if (matchedPlans.length > 0) {
         items.push({ type: 'group', label: t.cmd_desc_plans });
         matchedPlans.forEach(p => {
-          const client = clients.find(x => x.id === p.clienteId);
+          const client = clientsById.get(p.clienteId);
           items.push({
             type: 'plan', id: p.id, label: p.nombre,
-            description: `${client?.nombre || ''} · ${p.estado}`,
+            description: [client?.nombre, t[PLAN_STATUS_LABEL[p.estado]]].filter(Boolean).join(' · '),
             data: p,
           });
         });
       }
 
       const matchedInvoices = invoices
-        .filter(i => {
-          const client = clients.find(x => x.id === i.clienteId);
-          return (i.numero || '').toLowerCase().includes(q) || (client?.nombre || '').toLowerCase().includes(q);
-        })
+        .filter(i => matches(i.numero, invoiceClientName(i, clients)))
+        .sort(newestFirst)
         .slice(0, 3);
       if (matchedInvoices.length > 0) {
         items.push({ type: 'group', label: t.cmd_group_invoices });
         matchedInvoices.forEach(i => {
-          const client = clients.find(x => x.id === i.clienteId);
           items.push({
-            type: 'invoice', id: i.id, label: i.numero,
-            description: `${client?.nombre || ''} · ${formatDateShort(i.fecha)}`,
+            type: 'invoice', id: i.id, label: i.numero || t.invoice_status_draft,
+            description: [invoiceClientName(i, clients), formatDateShort(i.fecha)].filter(Boolean).join(' · '),
             meta: formatCurrency(i.total || i.importe),
             data: i,
           });
@@ -167,7 +166,7 @@ export const CommandPalette = ({ open, onClose }) => {
     }
 
     return items;
-  }, [query, clients, consultations, nutritionPlans, invoices, SECTIONS]);
+  }, [query, clients, consultations, nutritionPlans, invoices, SECTIONS, t]);
 
   const selectableItems = results.filter(r => r.type !== 'group');
 
@@ -184,11 +183,11 @@ export const CommandPalette = ({ open, onClose }) => {
       setSelectedClientId(item.id);
       setCurrentView('clients');
     } else if (item.type === 'consultation') {
-      setCurrentView('agenda');
+      openView('agenda', { open: item.id });
     } else if (item.type === 'plan') {
-      setCurrentView('plans');
+      openView('plans', { open: item.id });
     } else if (item.type === 'invoice') {
-      setCurrentView('invoices');
+      openView('invoices', { open: item.id });
     }
     onClose();
   };

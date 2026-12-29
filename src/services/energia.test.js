@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { parseDecimal, edadDesde, imc, pesoIdeal, tmb, macros, factorActividad, calcularEnergia } from './energia';
+import { parseDecimal, parseKcal, edadDesde, imc, pesoIdeal, tmb, macros, factorActividad, calcularEnergia } from './energia';
 
 describe('parseDecimal', () => {
   it('accepts a decimal comma or point and rejects text', () => {
@@ -12,12 +12,38 @@ describe('parseDecimal', () => {
     expect(parseDecimal(null)).toBeNull();
   });
 
-  it('reads Spanish thousands as thousands', () => {
-    expect(parseDecimal('1.500')).toBe(1500);
-    expect(parseDecimal('1 800')).toBe(1800);
-    expect(parseDecimal('12.000')).toBe(12000);
-    expect(parseDecimal('1.5')).toBe(1.5);
+  it('a point is a decimal point, also before three digits', () => {
+    expect(parseDecimal('1.375')).toBe(1.375);
+    expect(parseDecimal('72.500')).toBe(72.5);
+    expect(parseDecimal('0.250')).toBe(0.25);
     expect(parseDecimal('1,500')).toBe(1.5);
+    expect(parseDecimal('1 800')).toBe(1800);
+  });
+});
+
+describe('parseKcal', () => {
+  it('reads Spanish thousands as thousands', () => {
+    expect(parseKcal('1.500')).toBe(1500);
+    expect(parseKcal('1 800')).toBe(1800);
+    expect(parseKcal('12.000')).toBe(12000);
+    expect(parseKcal('1500')).toBe(1500);
+    expect(parseKcal('1432.5')).toBe(1432.5);
+    expect(parseKcal('1.5')).toBe(1.5);
+    expect(parseKcal(1500)).toBe(1500);
+    expect(parseKcal('')).toBeNull();
+    expect(parseKcal(null)).toBeNull();
+  });
+});
+
+describe('calcularEnergia with points', () => {
+  it('reads the factor and the weight as decimals and the targets as kcal', () => {
+    const client = { genero: 'F', altura: 165, energia: { edad: '30', peso: '72.500', fa: '1.375', objetivos: ['1.800', '1.500'] } };
+    const r = calcularEnergia(client, { tasaMetabolica: '1.420' });
+    expect(r.inputs.peso).toBe(72.5);
+    expect(r.fa).toBe(1.375);
+    expect(r.need).toBeLessThan(3000);
+    expect(r.tmbBascula).toBe(1420);
+    expect(r.columnas.slice(1).map(c => c.kcal)).toEqual([1800, 1500]);
   });
 });
 

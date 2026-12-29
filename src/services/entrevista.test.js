@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest';
 import {
   ENTREVISTA_SECTIONS, GUSTOS_GROUPS, normalizeEntrevista, sectionQuestions, answerOf,
   entrevistaProgress, entrevistaTotals, entrevistaPatch,
+  foodAlerts,
 } from './entrevista';
 
 const NOW = new Date(2026, 9, 29, 10, 30);
@@ -86,5 +87,13 @@ describe('entrevistaPatch', () => {
 
   it('lets the interview date be changed', () => {
     expect(entrevistaPatch({ entrevista: { fecha: '2026-01-10' } }, 'fecha', '2026-02-01', NOW).entrevista.fecha).toBe('2026-02-01');
+  });
+});
+
+describe('foodAlerts', () => {
+  it('lists what is written down and ignores a "no" typed as the answer', () => {
+    expect(foodAlerts({ alergias: ['Frutos secos', ' '], intolerancias: ['No'] })).toEqual({ alergias: ['Frutos secos'], intolerancias: [] });
+    expect(foodAlerts({ alergias: ['Ninguna'], intolerancias: ['Nogal'] })).toEqual({ alergias: [], intolerancias: ['Nogal'] });
+    expect(foodAlerts(undefined)).toEqual({ alergias: [], intolerancias: [] });
   });
 });

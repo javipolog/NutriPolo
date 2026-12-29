@@ -5,24 +5,27 @@ import {
   Apple, Cookie, Scale, CalendarDays, ShoppingBasket, Settings2, BookOpen, Mail, Dumbbell, Trophy, Zap, GripVertical,
 } from 'lucide-react';
 import { SendEmailModal } from '../SendEmailModal';
+import { usePlanDelivery } from '../../hooks/usePlanDelivery';
 import { invoke } from '@tauri-apps/api/tauri';
-import { Button, SegmentedControl, Combobox, useToast, useConfirm, useDialogA11y, setUnsavedWork } from '../UI';
+import { Button, SegmentedControl, Combobox, DialogPortal, useToast, useConfirm, useDialogA11y, setUnsavedWork } from '../UI';
 import useStore, { todayISO, generateId, errMsg } from '../../stores/store';
 import { useT } from '../../i18n';
 import {
   createPlanificacion, latestPlanificacion, normalizePlanificacion, copyContent, copySections, copyableSections,
-  buildDishIndex, collectOwnRecipes,
+  buildDishIndex, collectOwnRecipes, setPlanTipo,
   normalizeOrder, moveSection, moveSectionTo, isDefaultOrder, SECTION_ORDER,
   emptyOption, emptyDish, isDishEmpty, linesOf, safeUrl, planificacionStats, planFoods, dishKey,
   DEFAULT_CANTIDADES, DEFAULT_CANTIDADES_NOTA, WEEK_DAYS, MENU_SLOTS, MENU_VARIANTS, PLAN_FORMAT,
 } from '../../services/planificacion';
 import { imageFileToDataUrl, foodPhotoDataUrl, planPdfFileName } from '../../services/planPdf';
 import {
-  isDeportiva, pesoKg, DEFAULT_CANTIDADES_DEPORTE, DEFAULT_CANTIDADES_DEPORTE_NOTA, TIPO_DEPORTIVA, TIPO_GENERAL,
+  isDeportiva, pesoKg, DEFAULT_CANTIDADES_DEPORTE, DEFAULT_CANTIDADES_DEPORTE_NOTA,
 } from '../../services/deportiva';
 import { parseDecimal } from '../../services/energia';
 import { foodMatcher, foodImageUrl, productName } from '../../services/foodCatalog';
 import { useFoodLibrary } from '../../hooks/useFoodLibrary';
+import { FoodAlerts } from '../client/FoodAlerts';
+import { ClientBrief } from '../client/ClientBrief';
 import { PdfPreview } from './PdfPreview';
 import { WebRecipePicker } from './WebRecipePicker';
 import { FoodCatalogPicker } from './FoodCatalogPicker';
@@ -55,10 +58,6 @@ const SECTIONS = [
   { id: 'productos',   icon: ShoppingBasket },
   { id: 'competicion', icon: Trophy, sport: true },
 ];
-
-// La guia de quantitats no s'ha tocat des de la plantilla (es pot canviar per la deportiva sense perdre res)
-const sameGuide = (grupos, defaults) => grupos.length === defaults.length
-  && grupos.every((g, i) => g.titulo === defaults[i].titulo && g.texto === defaults[i].texto);
 
 // ─────────────────────────────────────────────────────────────
 // Productes de la biblioteca com a xips seleccionables
@@ -875,22 +874,36 @@ export const PlanificacionEditor = ({ plan, defaultClientId, basePlan, onClose }
   const update = (fn) => { setState(s => ({ ...s, form: fn(s.form) })); setDirty(true); };
   const patch = (k, v) => update(f => ({ ...f, [k]: v }));
 
+  const { activate, offer, onEmailed } = usePlanDelivery();
+
+  // Torna l'id de la planificació desada
   const save = () => {
-    if (!form?.clienteId) return;
+    if (!form?.clienteId) return null;
     const data = { ...form, nombre: form.nombre?.trim() || `Planificación ${form.numero || ''}`.trim() };
-    if (savedId) {
-      updateNutritionPlan(savedId, data);
+    let id = savedId;
+    const wasActive = plans.some(p => p.id === id && p.estado === 'activo');
+    if (id) {
+      updateNutritionPlan(id, data);
       toast.success(t.pf_saved);
     } else {
-      setSavedId(addNutritionPlan(data).id);
+      id = addNutritionPlan(data).id;
+      setSavedId(id);
       toast.success(t.pf_created);
     }
+    if (data.estado === 'activo' && !wasActive) activate(id);
     // Els plats escrits o retocats a mà queden a "Mis recetas"; els que no
     // han canviat no, perquè una recepta esborrada de la llista no hi torni
     rememberRecipes(collectOwnRecipes(data, webRecipes).filter(r => !baselineRef.current.has(JSON.stringify(r))));
     addToBaseline(data);
     setDirty(false);
+    return id;
   };
+
+  // L'estat també canvia fora del formulari: en enviar-la (o en desfer-ho)
+  const storedEstado = plans.find(p => p.id === savedId)?.estado;
+  useEffect(() => {
+    if (storedEstado) setState(s => (s.form && s.form.estado !== storedEstado ? { ...s, form: { ...s.form, estado: storedEstado } } : s));
+  }, [storedEstado]);
 
   const close = async () => {
     if (dirty && form && !(await confirm({ message: t.pf_discard_confirm, danger: true, confirmText: t.discard_changes_confirm }))) return;
@@ -918,21 +931,8 @@ export const PlanificacionEditor = ({ plan, defaultClientId, basePlan, onClose }
     return () => document.removeEventListener('keydown', onKey);
   }, []);
 
-  // General / deportiva. En passar a deportiva es posa el pes de l'últim
-  // pesatge i, si la guia de quantitats és la de la plantilla, la deportiva.
-  // En tornar a general no es perd res (les seccions esportives s'amaguen).
-  const setTipo = (tipo) => update(f => {
-    if (tipo !== TIPO_DEPORTIVA) return { ...f, tipo: TIPO_GENERAL };
-    const next = { ...f, tipo: TIPO_DEPORTIVA, deporte: { ...(f.deporte || {}) } };
-    if (!String(next.deporte.peso || '').trim() && lastWeight) next.deporte.peso = String(lastWeight.peso);
-    if (sameGuide(f.cantidades.grupos, DEFAULT_CANTIDADES)) {
-      next.cantidades = {
-        nota: f.cantidades.nota === DEFAULT_CANTIDADES_NOTA ? DEFAULT_CANTIDADES_DEPORTE_NOTA : f.cantidades.nota,
-        grupos: DEFAULT_CANTIDADES_DEPORTE.map(g => ({ ...g, id: generateId() })),
-      };
-    }
-    return next;
-  });
+  // General / deportiva, amb el pes de l'últim pesatge
+  const setTipo = (tipo) => update(f => setPlanTipo(f, tipo, { peso: lastWeight?.peso }));
 
   // Copia només les seccions triades d'una altra planificació; la resta no es toca
   const copyFrom = async (id, keys) => {
@@ -962,7 +962,8 @@ export const PlanificacionEditor = ({ plan, defaultClientId, basePlan, onClose }
       if (!filePath) return;
       await writeBinaryFile(filePath, bytes);
       invoke('open_file', { path: filePath }).catch(() => {});
-      toast.success(t.pdf_saved);
+      if (savedId) offer(savedId, t.pdf_saved);
+      else toast.success(t.pdf_saved);
     } catch (e) {
       toast.error(t.pdf_error.replace('{error}', errMsg(e)));
     }
@@ -1048,6 +1049,7 @@ export const PlanificacionEditor = ({ plan, defaultClientId, basePlan, onClose }
     .map(c => ({ value: c.id, label: c.nombre, hint: c.email || c.telefono || '' })), [clients]);
 
   return (
+    <DialogPortal>
     <div
       ref={dialogRef}
       role="dialog"
@@ -1088,6 +1090,8 @@ export const PlanificacionEditor = ({ plan, defaultClientId, basePlan, onClose }
           </>
         )}
       </header>
+      <FoodAlerts client={client} className="px-4 py-2 border-b border-danger/20 shrink-0" />
+      <ClientBrief client={client} className="px-4 py-2 border-b border-sage-300 shrink-0" />
 
       {!form ? (
         <div className="flex-1 flex items-start justify-center p-10">
@@ -1207,9 +1211,18 @@ export const PlanificacionEditor = ({ plan, defaultClientId, basePlan, onClose }
       )}
       {ConfirmDialog}
       {emailing && (
-        <SendEmailModal mode="plan" client={client} plan={form} pdfBytes={emailing} onClose={() => setEmailing(null)} />
+        <SendEmailModal
+          mode="plan"
+          client={client}
+          plan={form}
+          pdfBytes={emailing}
+          // El que s'ha enviat queda desat, i un esborrany passa a actiu
+          onSent={how => onEmailed(dirty || !savedId ? save() : savedId, how)}
+          onClose={() => setEmailing(null)}
+        />
       )}
     </div>
+    </DialogPortal>
   );
 };
 

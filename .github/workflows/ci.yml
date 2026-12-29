@@ -31,6 +31,8 @@ jobs:
       - uses: swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
+          shared-key: windows
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - run: npm ci
 

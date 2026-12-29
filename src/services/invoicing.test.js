@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
   nextInvoiceNumber, issueProblems, issueFields, invoiceParties, correctiveDraft, cancelsInFull,
-  billedConsultationIds, issuedInPeriod, periodTotals, incomeBookCsv, isValidIban, formatIban, quarterOf,
+  billedConsultationIds, unbilledByClient, collectedInvoices, outstanding, invoiceStatus, issuedInPeriod, periodTotals, incomeBookCsv, isValidIban, formatIban, quarterOf,
 } from './invoicing';
 
 const config = { nombre: 'Nutricionista Ejemplo', nif: '00000000T', direccion: 'C/ Mayor 1', iban: 'ES91 2100 0418 4502 0005 1332' };
@@ -68,6 +68,11 @@ describe('corrective invoices', () => {
     expect(issueProblems({ ...draft, motivoRectificacion: 'Importe erróneo' }, client, config, [])).toEqual([]);
   });
 
+  it('is not dated before the invoice it corrects', () => {
+    const draft = { ...correctiveDraft(original, { fecha: '2026-01-31', generateId: () => 'x' }), motivoRectificacion: 'Error' };
+    expect(issueProblems(draft, client, config, []).map(p => p.code)).toEqual(['date_before_original']);
+  });
+
   it('knows when it cancels the original in full', () => {
     expect(cancelsInFull({ total: -51 }, original)).toBe(true);
     expect(cancelsInFull({ total: -20 }, original)).toBe(false);
@@ -76,6 +81,51 @@ describe('corrective invoices', () => {
   it('frees the consultations of a cancelled invoice', () => {
     expect(billedConsultationIds([original])).toEqual(new Set(['c1']));
     expect(billedConsultationIds([{ ...original, estado: 'anulada' }])).toEqual(new Set());
+  });
+});
+
+describe('collected and pending', () => {
+  const inv = (id, total, over = {}) => issued({ id, numero: id, fecha: '2026-03-01', total, baseImponible: total, ...over });
+  const fix = (id, of, total, over = {}) => inv(id, total, { tipo: 'rectificativa', rectificaA: of, ...over });
+  const paid = { estado: 'pagada', fechaCobro: '2026-03-02' };
+  const figures = (list) => ({ ...outstanding(list), cobrado: periodTotals(list).cobrado });
+
+  it('leaves drafts out, paid or not', () => {
+    const list = [inv('a', 40), inv('b', 50, paid), inv('d', 999, { emitidaAt: undefined }), inv('e', 999, { emitidaAt: undefined, ...paid })];
+    expect(figures(list)).toEqual({ pendiente: 40, count: 1, devolver: 0, cobrado: 50 });
+    expect(list.map(invoiceStatus)).toEqual(['emitida', 'pagada', 'borrador', 'borrador']);
+  });
+
+  it('has nothing to collect nor to give back when an unpaid invoice is cancelled', () => {
+    const cancelled = inv('a', 40, { estado: 'anulada', rectificadaPor: ['r'] });
+    expect(figures([cancelled, fix('r', 'a', -40)])).toEqual({ pendiente: 0, count: 0, devolver: 0, cobrado: 0 });
+    // Even if the corrective one was marked as paid
+    expect(figures([cancelled, fix('r', 'a', -40, paid)])).toEqual({ pendiente: 0, count: 0, devolver: 0, cobrado: 0 });
+  });
+
+  it('gives back what was paid for a cancelled invoice', () => {
+    const cancelled = inv('a', 40, { estado: 'anulada', fechaCobro: '2026-03-02', rectificadaPor: ['r'] });
+    expect(figures([cancelled, fix('r', 'a', -40)])).toEqual({ pendiente: 0, count: 0, devolver: 40, cobrado: 40 });
+    expect(figures([cancelled, fix('r', 'a', -40, paid)])).toEqual({ pendiente: 0, count: 0, devolver: 0, cobrado: 0 });
+  });
+
+  it('takes a partial correction off what is left to collect', () => {
+    const partial = inv('a', 40, { rectificadaPor: ['r'] });
+    expect(figures([partial, fix('r', 'a', -10), inv('b', 5)])).toEqual({ pendiente: 35, count: 2, devolver: 0, cobrado: 0 });
+    // The corrective one of another period still counts
+    expect(outstanding([partial], [partial, fix('r', 'a', -10)]).pendiente).toBe(30);
+    expect(collectedInvoices([{ ...partial, ...paid }, fix('r', 'a', -10, paid)])).toHaveLength(2);
+  });
+
+  it('counts a corrective one listed without its original (another period)', () => {
+    const only = (r, original) => outstanding([r], [original, r]);
+    const cancelledPaid = inv('a', 40, { estado: 'anulada', fechaCobro: '2026-03-02', rectificadaPor: ['r'] });
+    expect(only(fix('r', 'a', -40), cancelledPaid)).toEqual({ pendiente: 0, count: 0, devolver: 40 });
+    expect(only(fix('r', 'a', -10), inv('a', 40, paid))).toEqual({ pendiente: 0, count: 0, devolver: 10 });
+    expect(only(fix('r', 'a', 15), inv('a', 40, paid))).toEqual({ pendiente: 15, count: 1, devolver: 0 });
+    // Already settled, or nothing had been paid: nothing to give back
+    expect(only(fix('r', 'a', -40, paid), cancelledPaid)).toEqual({ pendiente: 0, count: 0, devolver: 0 });
+    expect(only(fix('r', 'a', -10), inv('a', 40))).toEqual({ pendiente: 0, count: 0, devolver: 0 });
   });
 });
 
@@ -126,5 +176,16 @@ describe('IBAN', () => {
     expect(isValidIban('ES92 2100 0418 4502 0005 1332')).toBe(false);
     expect(isValidIban('1234')).toBe(false);
     expect(formatIban('es9121000418450200051332')).toBe('ES91 2100 0418 4502 0005 1332');
+  });
+});
+
+describe('unbilledByClient', () => {
+  it('groups what is left to bill, newest client first', () => {
+    const done = (id, clienteId, fecha, estado = 'completada') => ({ id, clienteId, fecha, estado });
+    const groups = unbilledByClient([
+      done('a1', 'a', '2026-10-01'), done('b1', 'b', '2026-10-05'), done('a2', 'a', '2026-10-09'),
+      done('billed', 'b', '2026-10-08'), done('planned', 'b', '2026-10-30', 'programada'), done('nobody', null, '2026-10-02'),
+    ], [{ estado: 'pendiente', items: [{ consultationId: 'billed' }] }]);
+    expect(groups.map(g => [g.clienteId, g.consultations.map(c => c.id)])).toEqual([['a', ['a2', 'a1']], ['b', ['b1']]]);
   });
 });

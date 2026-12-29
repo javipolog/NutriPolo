@@ -20,7 +20,7 @@
 
 import { invoke } from '@tauri-apps/api/tauri';
 import useStore, { canPushToCalendar, getLoadFailure, localISODate, inferCalendarPurpose } from '../stores/store';
-import { buildClientIndex, matchPatient, normalizeEmail } from './fuzzyMatcher.js';
+import { buildClientIndex, matchPatient, normalizeEmail, isDismissed } from './fuzzyMatcher.js';
 
 /** Sync window: days before / after today. */
 export const SYNC_PAST_DAYS = 30;
@@ -135,6 +135,12 @@ export function googleEventIdFor(consultationId) {
   const bytes = new TextEncoder().encode(String(consultationId));
   return 'np' + Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
 }
+
+/**
+ * One repetition of an appointment made recurring in Google: Google names it
+ * after the event it comes from (`np…_20261027T080000Z`).
+ */
+const isSeriesInstance = (ev) => /^np[0-9a-f]+_/.test(ev.id || '');
 
 /** Sync window as UTC instants (for Google) and local dates (for consultations). */
 export function syncWindow(now = new Date()) {
@@ -576,6 +582,7 @@ export const googleCalendar = {
   /** Skip writes that would resurrect or upload something by mistake. */
   _shouldPush(c) {
     if (c.restoreRemote) return true;
+    if (c.remoteKept) return false; // kept here without its event (see _ownEvents)
     if (!c.googleEventId && c.estado === 'cancelada') return false;
     if (c.remoteDeleted && c.estado !== 'programada') return false;
     return true;
@@ -614,8 +621,12 @@ export const googleCalendar = {
         syncErrorFor: undefined,
         syncAttempts: 0,
         remoteDeleted: false,
-        restoreRemote: false,
+        remoteKept: false,
       };
+      // Reactivated while this write was in flight (it may have cancelled the
+      // event): that request to restore it is still to be sent.
+      const now = useStore.getState().consultations.find(x => x.id === c.id);
+      if (now?.localUpdatedAt === c.localUpdatedAt) fields.restoreRemote = false;
       useStore.getState().updateConsultation(c.id, fields, SYNC);
       return fields;
     } catch (e) {
@@ -871,13 +882,13 @@ export const googleCalendar = {
    * away, or deleted long ago) are looked up one by one. Moved events are
    * returned to be applied like any other; gone ones join `cancelledIds`.
    */
-  async _reconcileMissing(token, calId, records, active, cancelledIds) {
+  async _reconcileMissing(token, calId, records, active, cancelledIds, limit = MAX_RECONCILE_PER_SYNC) {
     const { fromFecha, toFecha } = syncWindow();
     const listed = new Set(active.map(ev => ev.id));
     const missing = records
-      .filter(r => r.googleEventId && r.fecha >= fromFecha && r.fecha <= toFecha
+      .filter(r => r.googleEventId && !r.remoteKept && r.fecha >= fromFecha && r.fecha <= toFecha
         && !listed.has(r.googleEventId) && !cancelledIds.has(r.googleEventId))
-      .slice(0, MAX_RECONCILE_PER_SYNC);
+      .slice(0, limit);
     const moved = [];
     for (const r of missing) {
       try {
@@ -891,6 +902,121 @@ export const googleCalendar = {
       }
     }
     return moved;
+  },
+
+  /**
+   * The events of a calendar to apply to `getRecords()` (its consultations or
+   * personal events): the listed ones plus the ones that moved out of sight
+   * (_reconcileMissing). It also keeps `remoteKept` up to date: after "keep
+   * the appointments" in the mass-deletion notice (`keepMissing`), records
+   * whose event is gone are marked and no later sync removes them; the mark
+   * goes away when the event is back.
+   */
+  async _ownEvents(token, calendarConfig, { active, cancelledIds }, getRecords, update) {
+    const live = new Set(active.map(ev => ev.id));
+    for (const r of getRecords()) {
+      if (r.remoteKept && live.has(r.googleEventId)) update(r.id, { remoteKept: false });
+    }
+    const keep = !!calendarConfig.keepMissing;
+    const moved = await this._reconcileMissing(token, calendarConfig.id, getRecords(), active, cancelledIds, keep ? Infinity : undefined);
+    if (keep) {
+      for (const r of getRecords()) {
+        if (r.googleEventId && cancelledIds.has(r.googleEventId) && !r.remoteDeleted) update(r.id, { remoteKept: true });
+      }
+    }
+    return moved;
+  },
+
+  /**
+   * An appointment of ours made recurring in Google: its event becomes the
+   * whole series, and Google lists the repetitions instead. The consultation
+   * is linked to its own repetition (an edit here must not move the series)
+   * and the others are imported as new. Returns `moved` without those series.
+   */
+  _relinkSeries(calId, active, moved) {
+    const bySeries = new Map();
+    for (const ev of active) {
+      if (!isSeriesInstance(ev)) continue;
+      const id = ev.id.split('_')[0];
+      bySeries.set(id, [...(bySeries.get(id) || []), ev]);
+    }
+    if (!bySeries.size) return moved;
+    const relinked = new Set();
+    for (const c of useStore.getState().consultations) {
+      const instances = c.sourceCalendarId === calId && bySeries.get(c.googleEventId);
+      if (!instances) continue;
+      const startsAt = (ev) => parseGoogleDateTime(ev.start_datetime);
+      const series = moved.find(ev => ev.id === c.googleEventId);
+      const own = (series && instances.find(ev => startsAt(ev)?.ms === startsAt(series)?.ms))
+        || instances.find(ev => startsAt(ev)?.fecha === c.fecha && startsAt(ev)?.hora === c.hora);
+      if (!own) continue;
+      relinked.add(c.googleEventId);
+      useStore.getState().updateConsultation(c.id, { googleEventId: own.id }, SYNC);
+    }
+    return moved.filter(ev => !relinked.has(ev.id));
+  },
+
+  /**
+   * The event of `local` lives now in calendar `calId`: moving an event
+   * between calendars keeps its id and looks like a deletion in the old one.
+   * The consultation follows it with its patient, notes and history.
+   */
+  _adopt(local, ev, calId) {
+    const partial = this.eventToConsultation(ev, calId);
+    if (!partial) return false;
+    const { notasCliente, ...clinical } = partial;
+    const canPush = canPushToCalendar(useStore.getState().config.googleCalendar, calId);
+    useStore.getState().updateConsultation(local.id, {
+      ...(canPush && needsPush(local)
+        ? { sourceCalendarId: calId } // the change waiting here is pushed to the new calendar
+        : {
+          ...clinical,
+          // Cancelled by the "deletion" of the old one: it is alive after all
+          estado: this.mergeRemoteEstado(local.estado, partial.estado, { canPush: canPush || !!local.remoteDeleted }),
+          syncPending: false,
+        }),
+      remoteUpdated: ev.updated || nowISO(),
+      remoteDeleted: false,
+      remoteKept: false,
+    }, SYNC);
+    return true;
+  },
+
+  /** `ev` belongs to a consultation that lost it in another calendar: link them again. */
+  _adoptLost(ev, calId) {
+    const lost = useStore.getState().consultations.find(c => c.googleEventId === ev.id && c.sourceCalendarId !== calId
+      && (c.remoteDeleted || c.remoteKept) && !c.restoreRemote);
+    return !!lost && this._adopt(lost, ev, calId);
+  },
+
+  /**
+   * Of the consultations whose event disappeared from `calId`, the ids to
+   * remove: the ones found alive in another calendar follow their event
+   * (_adopt), and the ones that could not be checked wait for the next sync.
+   */
+  async _settleRemoved(token, calId, records) {
+    const others = (useStore.getState().config.googleCalendar?.calendars || [])
+      .filter(c => c.id !== calId && c.syncMode !== 'disabled' && !['holidays', 'personal'].includes(c.purpose));
+    const removed = [];
+    let checked = 0;
+    for (const c of records) {
+      if (c.remoteKept) continue;
+      if (c.remoteDeleted || checked >= MAX_RECONCILE_PER_SYNC) { removed.push(c.id); continue; }
+      checked++;
+      let settled = false;
+      for (const other of others) {
+        try {
+          const ev = await this.withRetry(tk => this.getEvent(tk, other.id, c.googleEventId), { token });
+          if (ev?.id && ev.status !== 'cancelled' && this._adopt(c, ev, other.id)) settled = true;
+        } catch (e) {
+          if (isAuthFailure(e)) throw e;
+          if (isRetryableError(e)) settled = true;
+        }
+        if (settled) break;
+      }
+      if (!settled) removed.push(c.id);
+    }
+    return removed;
   },
 
   /**
@@ -932,7 +1058,7 @@ export const googleCalendar = {
 
   /**
    * Matching context for one calendar sync: the client index (built once per
-   * clients array, see clientIndex), the names the user dismissed for this
+   * clients array, see clientIndex), the suggestions the user dismissed for this
    * calendar and the thresholds.
    */
   _matchContext(calendarConfig) {
@@ -948,9 +1074,8 @@ export const googleCalendar = {
     return {
       calId,
       index: clientIndex(state.clients),
-      dismissed: new Set((state.patientSuggestions || [])
-        .filter(sg => sg.status === 'dismissed' && sg.sourceCalendarId === calId)
-        .map(sg => sg.normalizedName)),
+      dismissed: (state.patientSuggestions || [])
+        .filter(sg => sg.status === 'dismissed' && sg.sourceCalendarId === calId),
       opts: {
         autoThreshold: calendarConfig.fuzzyAutoThreshold ?? 0.92,
         suggestThreshold: calendarConfig.fuzzySuggestThreshold ?? 0.75,
@@ -972,12 +1097,13 @@ export const googleCalendar = {
    * A name the user dismissed for this calendar → 'dismissed', no suggestion.
    */
   _resolvePatient(ev, ctx, timing) {
+    // Google adds invitations from anyone to the calendar: only events the
+    // calendar itself organizes may link a patient on their own.
+    const trusted = !!ev.organizer_self || (!!ev.organizer && normalizeEmail(ev.organizer) === normalizeEmail(ctx.calId));
     const m = matchPatient({
       summary: ev.summary, description: ev.description, attendees: ev.attendees,
       allDay: !!ev.start_datetime && !ev.start_datetime.includes('T'),
-      // Google adds invitations from anyone to the calendar: only events the
-      // calendar itself organizes may link a patient on their own.
-      trusted: !!ev.organizer_self || (!!ev.organizer && normalizeEmail(ev.organizer) === normalizeEmail(ctx.calId)),
+      trusted,
     }, ctx.index, ctx.opts);
     if (m.result === 'noise') return null;
 
@@ -985,7 +1111,9 @@ export const googleCalendar = {
     if (m.result === 'assign') {
       return { fields: { clienteId: m.clienteId, matchStatus: 'exact', matchedVia: m.via, matchScore: 1, ...sys } };
     }
-    if (ctx.dismissed.has(m.normalizedName)) return { fields: { matchStatus: 'dismissed', ...sys } };
+    if (isDismissed(ctx.dismissed, {
+      normalizedName: m.normalizedName, contactEmail: m.contact.email, contactPhone: m.contact.phone, external: !trusted,
+    })) return { fields: { matchStatus: 'dismissed', ...sys } };
 
     const candidates = m.candidates.map(c => ({ clienteId: c.clienteId, score: c.score, nombre: c.nombre }));
     const sg = useStore.getState().addPatientSuggestion({
@@ -995,6 +1123,8 @@ export const googleCalendar = {
       displayName: m.rawName,
       contactEmail: m.contact.email,
       contactPhone: m.contact.phone,
+      contactMismatch: !!m.contactMismatch,
+      external: !trusted,
       firstSeenFecha: timing?.fecha || null,
       firstSeenHora: timing?.hora || null,
       candidates,
@@ -1016,7 +1146,7 @@ export const googleCalendar = {
 
   /**
    * Re-run the match of an already imported consultation when it is still
-   * open: no client, not decided by the user, not created by NutriPolo, and
+   * open: no client, not decided by the user, not created here, and
    * either without a live suggestion (imported before this existed, or its
    * suggestion is gone) or with a new title in Google. Idempotent: a
    * consultation attached to a live suggestion with the same title is left alone.
@@ -1026,7 +1156,7 @@ export const googleCalendar = {
    * @returns {boolean}          Whether anything was written
    */
   _rematch(local, ev, ctx) {
-    if (local.clienteId || ev.nutripolo_id || isMatchDecided(local)) return false;
+    if (local.clienteId || ev.nutripolo_id === local.id || isMatchDecided(local)) return false;
     const state = useStore.getState();
     const live = local.suggestedFromId && (state.patientSuggestions || []).find(sg =>
       sg.id === local.suggestedFromId && (sg.status === 'pending' || sg.status === 'pending-confirm'));
@@ -1052,15 +1182,21 @@ export const googleCalendar = {
 
   /** Import a new Google event as a consultation, with its patient resolved. */
   _importEvent(ev, partial, ctx, extra = {}) {
-    // Created by NutriPolo (another device or a lost response): its patient is
-    // already in the title, never guessed again.
-    const match = ev.nutripolo_id ? null : this._resolvePatient(ev, ctx, partial);
-    // Imported again after "reset agenda": what was already sent stays sent
-    const sent = useStore.getState().takeSentStatus?.(ev.id);
+    const state = useStore.getState();
+    const isClient = (id) => !!id && state.clients.some(c => c.id === id);
+    // Imported again after "reset agenda": what was already sent stays sent,
+    // and the patient chosen by hand (or in the app) stays chosen
+    const { clienteId, matchStatus, matchedBy, ...sent } = state.takeSentStatus?.(ev.id) || {};
+    // A repetition of an appointment of ours is for the same patient
+    const owner = ev.nutripolo_id && state.consultations.find(c => c.id === ev.nutripolo_id);
+    const known = isClient(clienteId) ? { clienteId, matchStatus, matchedBy }
+      : isClient(owner?.clienteId) ? { clienteId: owner.clienteId } : null;
+    const match = known ? null : this._resolvePatient(ev, ctx, partial);
     const newC = useStore.getState().addConsultation({
       ...partial,
       clienteId: null,
-      ...(sent || {}),
+      ...sent,
+      ...(known || {}),
       ...extra,
       remoteUpdated: ev.updated || nowISO(),
       ...(match?.fields || {}),
@@ -1082,8 +1218,9 @@ export const googleCalendar = {
     const fetched = await this._fetchCalendar(token, calendarConfig, 'ExternalClinic');
     if (fetched.suspended) return { pushed: 0, pulled: 0, updated: 0, suspended: true };
     const { cancelledIds } = fetched;
-    const ownRecords = useStore.getState().consultations.filter(c => c.sourceCalendarId === calId);
-    const moved = await this._reconcileMissing(token, calId, ownRecords, fetched.active, cancelledIds);
+    const moved = await this._ownEvents(token, calendarConfig, fetched,
+      () => useStore.getState().consultations.filter(c => c.sourceCalendarId === calId),
+      (id, data) => useStore.getState().updateConsultation(id, data, SYNC));
     const remoteEvents = [...fetched.active, ...moved];
 
     const stats = { pushed: 0, pulled: 0, updated: 0, deleted: 0 };
@@ -1128,6 +1265,7 @@ export const googleCalendar = {
 
       // Brand-new event. Skip ones already imported from another calendar
       // (shared events keep their id) and ones deleted here by the user.
+      if (this._adoptLost(ev, calId)) { stats.updated++; continue; }
       if (allGoogleIds.has(ev.id) || tombstoned.has(ev.id)) continue;
       this._importEvent(ev, partial, ctx);
       allGoogleIds.add(ev.id);
@@ -1135,9 +1273,8 @@ export const googleCalendar = {
     }
 
     // Deleted / cancelled in Google
-    const removed = useStore.getState().consultations
-      .filter(c => c.sourceCalendarId === calId && c.googleEventId && cancelledIds.has(c.googleEventId))
-      .map(c => c.id);
+    const removed = await this._settleRemoved(token, calId, useStore.getState().consultations
+      .filter(c => c.sourceCalendarId === calId && c.googleEventId && cancelledIds.has(c.googleEventId)));
     stats.deleted += this._applyRemoteRemoval(removed);
 
     useStore.getState().updateCalendarTracking(calId, fetched.active.length);
@@ -1155,8 +1292,9 @@ export const googleCalendar = {
     const fetched = await this._fetchCalendar(token, calendarConfig, 'Personal');
     if (fetched.suspended) return { pushed: 0, pulled: 0, updated: 0, suspended: true };
     const { cancelledIds } = fetched;
-    const own = useStore.getState().personalEvents.filter(e => e.sourceCalendarId === calId);
-    const moved = await this._reconcileMissing(token, calId, own, fetched.active, cancelledIds);
+    const moved = await this._ownEvents(token, calendarConfig, fetched,
+      () => useStore.getState().personalEvents.filter(e => e.sourceCalendarId === calId),
+      (id, data) => useStore.getState().updatePersonalEvent(id, data));
 
     const stats = { pushed: 0, pulled: 0, updated: 0, deleted: 0 };
     const store = useStore.getState();
@@ -1191,7 +1329,7 @@ export const googleCalendar = {
 
     // Deleted in Google → gone here too (personal events are a pure mirror).
     for (const e of useStore.getState().personalEvents) {
-      if (e.sourceCalendarId === calId && e.googleEventId && cancelledIds.has(e.googleEventId)) {
+      if (e.sourceCalendarId === calId && e.googleEventId && !e.remoteKept && cancelledIds.has(e.googleEventId)) {
         useStore.getState().deletePersonalEvent(e.id);
         stats.deleted++;
       }
@@ -1221,9 +1359,10 @@ export const googleCalendar = {
     const fetched = await this._fetchCalendar(token, calendarConfig, 'Primary');
     if (fetched.suspended) return { pushed: 0, pulled: 0, updated: 0, suspended: true };
     const { cancelledIds } = fetched;
-    const ownRecords = useStore.getState().consultations.filter(c => c.sourceCalendarId === calId);
-    const moved = await this._reconcileMissing(token, calId, ownRecords, fetched.active, cancelledIds);
-    const remoteEvents = [...fetched.active, ...moved];
+    const moved = await this._ownEvents(token, calendarConfig, fetched,
+      () => useStore.getState().consultations.filter(c => c.sourceCalendarId === calId),
+      (id, data) => useStore.getState().updateConsultation(id, data, SYNC));
+    const remoteEvents = [...fetched.active, ...this._relinkSeries(calId, fetched.active, moved)];
     const remoteById = new Map(remoteEvents.map(ev => [ev.id, ev]));
 
     const stats = { pushed: 0, pulled: 0, updated: 0, deleted: 0, conflicts: 0, errors: 0, errorDetails: [] };
@@ -1256,7 +1395,9 @@ export const googleCalendar = {
 
           const remote = remoteById.get(c.googleEventId);
           const remoteChanged = !!remote && ts(remote.updated) > ts(c.remoteUpdated);
-          if (remoteChanged && hasLocalChange(c) && ts(c.localUpdatedAt) < ts(remote.updated)) {
+          // A cancellation made here always wins: losing it would keep the
+          // appointment (and its reminder) alive.
+          if (remoteChanged && hasLocalChange(c) && c.estado !== 'cancelada' && ts(c.localUpdatedAt) < ts(remote.updated)) {
             // ── True conflict, remote is newer → pull it, keep local as shadow
             const partial = this.eventToConsultation(remote, calId);
             if (partial) {
@@ -1271,6 +1412,7 @@ export const googleCalendar = {
                 syncError: undefined,
                 syncConflict: true,
                 conflictShadow: { fecha: c.fecha, hora: c.hora, duracion: c.duracion },
+                restoreRemote: false, // its event is alive
               }, SYNC);
               stats.conflicts++;
               handled.add(c.id);
@@ -1348,7 +1490,9 @@ export const googleCalendar = {
       // Remote-only → import. Skip events already imported (from another
       // calendar, or created by NutriPolo) and ones deleted here.
       if (tombstoned.has(ev.id)) continue;
-      if (state.consultations.some(c => c.googleEventId === ev.id || (ev.nutripolo_id && c.id === ev.nutripolo_id))) continue;
+      if (this._adoptLost(ev, calId)) { stats.updated++; continue; }
+      if (state.consultations.some(c => c.googleEventId === ev.id
+        || (ev.nutripolo_id && c.id === ev.nutripolo_id && !isSeriesInstance(ev)))) continue;
       const partial = this.eventToConsultation(ev, calId);
       if (!partial) continue;
       // No technical `tipo`: it would reach the patient as "Tipo: Google Calendar"
@@ -1357,9 +1501,8 @@ export const googleCalendar = {
     }
 
     // ── Deleted in Google (skipping events this sync just restored) ──────
-    const removed = useStore.getState().consultations
-      .filter(c => c.sourceCalendarId === calId && c.googleEventId && cancelledIds.has(c.googleEventId) && !handled.has(c.id))
-      .map(c => c.id);
+    const removed = await this._settleRemoved(token, calId, useStore.getState().consultations
+      .filter(c => c.sourceCalendarId === calId && c.googleEventId && cancelledIds.has(c.googleEventId) && !handled.has(c.id)));
     stats.deleted += this._applyRemoteRemoval(removed);
 
     // ── Update baseline tracking for next mass-delete check ───────────────────

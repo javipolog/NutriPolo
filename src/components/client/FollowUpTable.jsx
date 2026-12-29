@@ -4,6 +4,7 @@ import { Button, useConfirm, useToast } from '../UI';
 import useStore, { calcIMC, todayISO } from '../../stores/store';
 import { useT, useLocale } from '../../i18n';
 import { useKeyboardForm } from '../../hooks/useKeyboardForm';
+import { parseKcal } from '../../services/energia';
 import { NumberInput, formatNumber, ShortcutsHint } from './fields';
 
 // Weigh-in follow-ups laid out like Raquel's sheet: one row per metric, one
@@ -21,7 +22,7 @@ const ROWS = [
   { key: 'masaOsea', label: 'seg_bone' },
   { key: 'grasaVisceral', label: 'measurement_visceral_fat' },
   { key: 'imc', label: 'measurement_bmi', kind: 'computed' },
-  { key: 'tasaMetabolica', label: 'seg_bmr' },
+  { key: 'tasaMetabolica', label: 'seg_bmr', parse: parseKcal },
   { key: 'edadMetabolica', label: 'seg_metabolic_age' },
   { group: 'measurement_perimeters' },
   { key: 'cintura', label: 'measurement_waist' },
@@ -136,6 +137,7 @@ export const FollowUpTable = ({ client, measurements }) => {
         data-select="all"
         value={m?.[row.key]}
         locale={locale}
+        parse={row.parse}
         // "≈" and italics: a calculated hint, not a saved value
         placeholder={suggestion != null ? `≈ ${formatNumber(suggestion, locale, 1)}` : ''}
         title={suggestion != null ? t.seg_suggestion : undefined}

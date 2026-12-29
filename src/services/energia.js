@@ -7,7 +7,7 @@
  * macronutrients en kcal i g/dia.
  *
  * Configuració a `client.energia`: els valors es desen tal com s'escriuen
- * (text, amb coma decimal o no) i es llegeixen amb `parseDecimal`. Els camps
+ * (text, amb coma decimal o no) i es llegeixen amb `parseDecimal` (kcal: `parseKcal`). Els camps
  * buits agafen el valor del perfil (edat, sexe, alçada) o de l'últim pesatge.
  *
  * Tot és pur (sense store ni Tauri).
@@ -29,15 +29,25 @@ export const MACROS = [
 ];
 export const DEFAULT_MACROS = { hc: 45, prot: 25, lip: 30 };
 
-/** Número escrit a mà ("99,9", " 1.55 ") o null si no n'és cap. */
+/**
+ * Número escrit a mà ("99,9", " 1.55 ") o null si no n'és cap. Un punt és
+ * sempre decimal: "72.500" kg són 72,5 i "1.375" és un factor d'activitat. Per
+ * a les kcal, on "1.500" són mil cinc-centes, hi ha `parseKcal`.
+ */
 export function parseDecimal(value) {
   if (typeof value === 'number') return Number.isFinite(value) ? value : null;
   let s = String(value ?? '').trim();
-  // Spanish thousands ("1.500" or "1 500" kcal) are not decimals
-  if (/^\d{1,3}([. ]\d{3})+$/.test(s)) s = s.replace(/[. ]/g, '');
+  // A space only separates thousands ("1 500")
+  if (/^\d{1,3}( \d{3})+$/.test(s)) s = s.replace(/ /g, '');
   s = s.replace(',', '.');
   if (!s || !/^-?\d*\.?\d+$/.test(s)) return null;
   return Number(s);
+}
+
+/** Com parseDecimal, per a kcal: "1.500" i "12.000" són milers, no decimals. */
+export function parseKcal(value) {
+  const s = typeof value === 'string' ? value.trim() : '';
+  return parseDecimal(/^[1-9]\d{0,2}(\.\d{3})+$/.test(s) ? s.replace(/\./g, '') : value);
 }
 
 /** Anys complerts a partir d'una data ISO (AAAA-MM-DD). */
@@ -75,6 +85,19 @@ export function tmb({ sexo, peso, tallaCm, edad, formula = 'harris' }) {
 
 export const factorActividad = (nivel) => FACTORES_ACTIVIDAD.find(([id]) => id === nivel)?.[1] ?? null;
 
+/**
+ * Pesatge per a `calcularEnergia` (de més antic a més nou): l'últim amb pes
+ * (una columna només amb la regla o una nota no l'ha de deixar en blanc) i
+ * l'última taxa metabòlica de la bàscula.
+ */
+export function energyMeasurement(measurements) {
+  const list = [...(measurements || [])].reverse();
+  const withWeight = list.find(m => m.peso !== '' && m.peso != null);
+  const withBmr = list.find(m => m.tasaMetabolica !== '' && m.tasaMetabolica != null);
+  if (!withWeight && !withBmr) return list[0];
+  return { ...(withWeight || {}), tasaMetabolica: withBmr?.tasaMetabolica };
+}
+
 /** Repartiment d'unes kcal segons percentatges: [{ key, pct, kcal, g }]. */
 export function macros(kcal, pct = DEFAULT_MACROS) {
   return MACROS.map(([key, kcalPerG]) => {
@@ -102,7 +125,7 @@ export function calcularEnergia(client, lastMeasurement) {
     talla: parseDecimal(cfg.talla) ?? derived.talla,
     peso: parseDecimal(cfg.peso) ?? derived.peso,
   };
-  const tmbBascula = parseDecimal(lastMeasurement?.tasaMetabolica);
+  const tmbBascula = parseKcal(lastMeasurement?.tasaMetabolica);
   const formula = cfg.formula || 'harris';
   const tmbValue = formula === 'bascula'
     ? tmbBascula
@@ -116,7 +139,7 @@ export function calcularEnergia(client, lastMeasurement) {
     lip: parseDecimal(cfg.macros?.lip) ?? DEFAULT_MACROS.lip,
   };
   const objetivos = Array.isArray(cfg.objetivos) ? cfg.objetivos : [];
-  const columnas = [need, parseDecimal(objetivos[0]), parseDecimal(objetivos[1])]
+  const columnas = [need, parseKcal(objetivos[0]), parseKcal(objetivos[1])]
     .map(kcal => ({ kcal, macros: macros(kcal, pct) }));
   return {
     inputs,

@@ -4,9 +4,11 @@ import {
   copyContent, normalizeWeek, visibleSections, planificacionStats, isDishEmpty, safeUrl, buildDishIndex,
   summarizeIngredients, collectOwnRecipes, mergeOwnRecipes, addMissingRecipes, planFoods, dishKey,
   seedSignature, replaceSeedRecipes, copySections, copyableSections, normalizePlanificacion,
+  setPlanTipo, DEFAULT_CANTIDADES, DEFAULT_CANTIDADES_NOTA,
 } from './planificacion';
 import RECETAS_PLANIFICACIONES from '../data/recetasPlanificaciones.json';
 import RECETAS_V15_A_NUEVAS from '../data/recetasPlanificacionesV15.json';
+import { DEFAULT_CANTIDADES_DEPORTE, DEFAULT_CANTIDADES_DEPORTE_NOTA } from './deportiva';
 import { samplePlanificacion, sampleDeportiva } from './planificacion.fixture';
 
 const plan = (over) => ({ formato: PLAN_FORMAT, clienteId: 'c1', ...over });
@@ -340,5 +342,33 @@ describe('recetas de las planificaciones de Canva', () => {
     const targets = Object.values(RECETAS_V15_A_NUEVAS);
     expect(targets.length).toBeGreaterThan(1000);
     for (const i of targets) expect(i === -1 || (Number.isInteger(i) && i >= 0 && i < RECETAS_PLANIFICACIONES.length)).toBe(true);
+  });
+});
+
+describe('setPlanTipo', () => {
+  const texts = (p) => p.cantidades.grupos.map(g => g.texto);
+  const base = () => createPlanificacion({ clienteId: 'c1', plans: [], today: '2026-11-05' });
+
+  it('the template guide follows the type in both directions', () => {
+    const sport = setPlanTipo(base(), 'deportiva', { peso: 68 });
+    expect(sport).toMatchObject({ tipo: 'deportiva', deporte: { peso: '68' } });
+    expect(texts(sport)).toEqual(DEFAULT_CANTIDADES_DEPORTE.map(g => g.texto));
+    expect(sport.cantidades.nota).toBe(DEFAULT_CANTIDADES_DEPORTE_NOTA);
+
+    const back = setPlanTipo(sport, 'general');
+    expect(back.tipo).toBe('general');
+    expect(texts(back)).toEqual(DEFAULT_CANTIDADES.map(g => g.texto));
+    expect(back.cantidades.nota).toBe(DEFAULT_CANTIDADES_NOTA);
+    expect(back.deporte.peso).toBe('68'); // the sports data is only hidden
+  });
+
+  it('keeps a guide that was edited', () => {
+    const sport = setPlanTipo(base(), 'deportiva');
+    sport.cantidades.grupos[0].texto = 'Pan: 75 g';
+    expect(setPlanTipo(sport, 'general').cantidades).toEqual(sport.cantidades);
+  });
+
+  it('does not replace a weight already written', () => {
+    expect(setPlanTipo({ ...base(), deporte: { peso: '70' } }, 'deportiva', { peso: 68 }).deporte.peso).toBe('70');
   });
 });

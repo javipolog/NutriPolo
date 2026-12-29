@@ -91,6 +91,21 @@ describe('Google Drive copy', () => {
     expect(contentOf(separate).data.clients).toHaveLength(3);
   });
 
+  it('never overwrites a copy of the day that another computer uploaded', async () => {
+    await uploadDriveBackup();   // the usual computer: 12 patients
+    // A new one, same day: it does not know what is in the file
+    useStore.setState({ driveBackup: initial.driveBackup, clients: many(1) });
+    await uploadDriveBackup();
+    useStore.setState({ clients: many(2) });
+    await uploadDriveBackup();
+
+    const today = driveFileName(todayISO());
+    expect(contentOf(today).data.clients).toHaveLength(12);
+    const others = filesNamed().filter(n => n !== today);
+    expect(others).toHaveLength(1);
+    expect(contentOf(others[0]).data.clients).toHaveLength(2);
+  });
+
   it('deletes its copies older than 30 days and leaves other files alone', async () => {
     await uploadDriveBackup();
     const folder = Object.keys(drive.folders)[0];

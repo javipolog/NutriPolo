@@ -1,12 +1,37 @@
 import React, { useState, useMemo } from 'react';
 import { Button, Modal, Input, Textarea, SegmentedControl, Combobox, useToast, useConfirm } from './UI';
-import useStore, { todayISO, canPushToCalendar, changedFields } from '../stores/store';
+import useStore, { todayISO, canPushToCalendar, changedFields, filterVisibleConsultations, filterVisiblePersonalEvents } from '../stores/store';
 import { useT, useLocale } from '../i18n';
 import { AlertTriangle, CheckCircle2, Mail, MessageCircle, Trash2 } from 'lucide-react';
 import { googleCalendar, shortGcalError, notesGoToGoogle } from '../services/googleCalendarService';
+import { buildNextAppointment, nextAppointment, overlapping } from '../services/dailyWork';
 import { reminderSlot } from '../services/reminderService';
 import { useReminderActions } from '../hooks/useReminderActions';
 import { SendEmailModal } from './SendEmailModal';
+import { ExternalWarning } from './PatientSuggestionsInbox';
+
+const BlockedHourWarning = () => {
+  const t = useT();
+  return (
+    <div className="flex items-center gap-2 px-3 py-2 bg-warning-light border border-warning/30 rounded-soft text-xs text-warning">
+      <AlertTriangle size={14} className="shrink-0" />
+      <span>{t.blocked_hours_warning}</span>
+    </div>
+  );
+};
+
+/** What the agenda already has at that time. Only a warning: two may be booked on purpose. */
+const OverlapWarning = ({ items, clients }) => {
+  const t = useT();
+  if (!items.length) return null;
+  const name = (x) => clients.find(c => c.id === x.clienteId)?.nombre || x.googleSummary || x.title || t.calendar_no_client;
+  return (
+    <div role="status" className="flex items-start gap-2 px-3 py-2 bg-warning-light border border-warning/30 rounded-soft text-xs text-warning-dark">
+      <AlertTriangle size={14} className="shrink-0 mt-px" aria-hidden="true" />
+      <span>{t.consultation_overlap.replace('{list}', items.map(x => `${x.hora} ${name(x)}`).join(', '))}</span>
+    </div>
+  );
+};
 
 export const ConsultationModal = ({ consultation, defaultClientId, defaultDate, defaultHora, onClose }) => {
   const clients = useStore(s => s.clients);
@@ -65,6 +90,7 @@ export const ConsultationModal = ({ consultation, defaultClientId, defaultDate, 
 
   const [reviewBannerDismissed, setReviewBannerDismissed] = useState(false);
 
+  const [errors, setErrors] = useState({});
   const [form, setForm] = useState({
     clienteId: defaultClientId || '',
     fecha: defaultDate || todayISO(),
@@ -77,18 +103,43 @@ export const ConsultationModal = ({ consultation, defaultClientId, defaultDate, 
     estado: 'programada',
     notasPrivadas: '',
     notasCliente: '',
-    proximaCita: '',
     ...consultation,
   });
+  // Next appointment, booked on saving. The time follows this one's until changed.
+  const consultations = useStore(s => s.consultations);
+  const [next, setNext] = useState({ fecha: '', hora: null });
+  const changeNext = (data) => { setNext(n => ({ ...n, ...data })); setErrors(e => ({ ...e, next: undefined })); };
+  const nextHora = next.hora ?? form.hora;
+  const booked = useMemo(() => {
+    const today = todayISO();
+    const from = form.fecha < today ? { fecha: today, hora: '' } : { fecha: form.fecha, hora: form.hora };
+    return nextAppointment(consultations, { id: consultation?.id, clienteId: form.clienteId, ...from });
+  }, [consultations, consultation?.id, form.clienteId, form.fecha, form.hora]);
+  const longDate = (fecha) => new Date(`${fecha}T00:00:00`).toLocaleDateString(locale, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
+  const isBlockedHour = (fecha, hora) => {
+    if (!fecha || !hora) return false;
+    const dow = (new Date(`${fecha}T00:00:00`).getDay() + 6) % 7;   // 0 = Monday
+    const h = parseInt(hora.split(':')[0]);
+    return (config.blockedHours || []).some(b => b.dayOfWeek === dow && h >= b.startHour && h < b.endHour);
+  };
+  const personalEvents = useStore(s => s.personalEvents);
+  const agenda = useMemo(() => [
+    filterVisibleConsultations(consultations, config.googleCalendar),
+    filterVisiblePersonalEvents(personalEvents, config.googleCalendar),
+  ], [consultations, personalEvents, config.googleCalendar]);
+  const overlaps = (slot) => overlapping(...agenda, slot, config.defaultConsultationDuration || 45);
   const [takeMeasurement, setTakeMeasurement] = useState(false);
   const [measureForm, setMeasureForm] = useState({ peso: '', grasaCorporal: '', cintura: '' });
-  const [errors, setErrors] = useState({});
   const set = (k, v) => setForm(f => ({ ...f, [k]: v }));
 
   const validate = () => {
     const e = {};
     if (!form.clienteId) e.clienteId = t.select_client_error;
     if (!form.fecha) e.fecha = t.field_required;
+    if (next.fecha) {
+      if (!nextHora) e.next = t.consultation_next_hour_error;
+      else if (`${next.fecha}T${nextHora}` <= `${form.fecha}T${form.hora || ''}`) e.next = t.consultation_next_date_error;
+    }
     return e;
   };
 
@@ -139,9 +190,17 @@ export const ConsultationModal = ({ consultation, defaultClientId, defaultDate, 
     toast.info(t.consultation_unlinked_ok);
   };
 
+  const bookNext = () => {
+    if (!next.fecha) return;
+    const newC = addConsultation(buildNextAppointment(form, { fecha: next.fecha, hora: nextHora }, config.consultationTypes));
+    pushToGoogle(newC.id);
+    toast.success(t.consultation_next_booked.replace('{date}', longDate(next.fecha)).replace('{time}', nextHora), 6000);
+  };
+
   const handleSave = () => {
     const e = validate();
-    if (Object.keys(e).length) { setErrors(e); return; }
+    setErrors(e);
+    if (Object.keys(e).length) return;
 
     if (isEdit) {
       // Only what was edited here: the form is a copy taken on open, and the
@@ -152,6 +211,7 @@ export const ConsultationModal = ({ consultation, defaultClientId, defaultDate, 
         pushToGoogle(consultation.id);
       }
       toast.success(t.consultation_updated);
+      bookNext();
       onClose();
     } else {
       const newC = addConsultation(form);
@@ -167,6 +227,7 @@ export const ConsultationModal = ({ consultation, defaultClientId, defaultDate, 
       }
       toast.success(t.consultation_created);
       pushToGoogle(newC.id);
+      bookNext();
       onClose();
     }
   };
@@ -224,6 +285,9 @@ export const ConsultationModal = ({ consultation, defaultClientId, defaultDate, 
             <p className="text-sm text-sage-700 mb-2">
               {t.consultation_auto_match_text} <strong>{proposedClient?.nombre || '?'}</strong>
             </p>
+            <div className="mb-2 empty:hidden">
+              <ExternalWarning suggestion={patientSuggestions.find(s => s.id === consultation.suggestedFromId)} showContact />
+            </div>
             <div className="flex gap-2">
               <Button size="sm" variant="primary" onClick={handleInlineConfirm}>
                 {t.inbox_confirm}
@@ -266,22 +330,10 @@ export const ConsultationModal = ({ consultation, defaultClientId, defaultDate, 
           </div>
         </div>
 
-        {/* Blocked hour warning */}
-        {(() => {
-          if (!form.fecha || !form.hora) return null;
-          const d = new Date(form.fecha + 'T00:00:00');
-          const jsDay = d.getDay();
-          const dow = jsDay === 0 ? 6 : jsDay - 1;
-          const h = parseInt(form.hora.split(':')[0]);
-          const blocked = (config.blockedHours || []).some(b => b.dayOfWeek === dow && h >= b.startHour && h < b.endHour);
-          if (!blocked) return null;
-          return (
-            <div className="flex items-center gap-2 px-3 py-2 bg-warning-light border border-warning/30 rounded-soft text-xs text-warning">
-              <AlertTriangle size={14} className="shrink-0" />
-              <span>{t.blocked_hours_warning}</span>
-            </div>
-          );
-        })()}
+        {isBlockedHour(form.fecha, form.hora) && <BlockedHourWarning />}
+        {form.estado === 'programada' && (
+          <OverlapWarning clients={clients} items={overlaps({ ...form, id: consultation?.id })} />
+        )}
 
         {/* Location + type */}
         <div className="grid grid-cols-2 gap-3">
@@ -334,11 +386,43 @@ export const ConsultationModal = ({ consultation, defaultClientId, defaultDate, 
           </div>
         </div>
 
-        {/* Next appointment */}
-        <div>
-          <label className="block text-xs font-medium text-sage-600 mb-1">{t.consultation_next}</label>
-          <Input type="date" value={form.proximaCita} onChange={e => set('proximaCita', e.target.value)} />
-        </div>
+        {/* Next appointment: booked with this one's client, place and length */}
+        <fieldset className="border border-sage-200 rounded-soft p-4 space-y-3">
+          <legend className="text-xs font-medium text-sage-600 px-1">{t.consultation_next}</legend>
+          {booked ? (
+            <p className="flex items-center gap-2 text-sm text-sage-700">
+              <CheckCircle2 size={14} className="text-success shrink-0" aria-hidden="true" />
+              {t.consultation_next_exists.replace('{date}', longDate(booked.fecha))}{booked.hora && !booked.allDay ? `, ${booked.hora}` : ''}
+            </p>
+          ) : consultation?.proximaCita > todayISO() && !next.fecha && (
+            // Written down before this field booked anything
+            <p className="flex flex-wrap items-center gap-2 text-sm text-sage-700">
+              {t.consultation_next_noted.replace('{date}', longDate(consultation.proximaCita))}
+              <Button size="sm" variant="secondary" onClick={() => changeNext({ fecha: consultation.proximaCita })}>
+                {t.consultation_next_use}
+              </Button>
+            </p>
+          )}
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label htmlFor="next-date" className="block text-xs text-sage-500 mb-1">{t.consultation_date}</label>
+              <Input id="next-date" type="date" min={form.fecha} value={next.fecha} onChange={e => changeNext({ fecha: e.target.value })} error={errors.next} />
+            </div>
+            <div>
+              <label htmlFor="next-time" className="block text-xs text-sage-500 mb-1">{t.consultation_hour}</label>
+              <Input id="next-time" type="time" value={nextHora} onChange={e => changeNext({ hora: e.target.value })} disabled={!next.fecha} />
+            </div>
+          </div>
+          {next.fecha && nextHora && !errors.next && (
+            <p className="text-xs text-sage-600">
+              {t.consultation_next_hint.replace('{date}', longDate(next.fecha)).replace('{time}', nextHora)}
+            </p>
+          )}
+          {next.fecha && isBlockedHour(next.fecha, nextHora) && <BlockedHourWarning />}
+          {next.fecha && (
+            <OverlapWarning clients={clients} items={overlaps({ fecha: next.fecha, hora: nextHora, duracion: form.duracion })} />
+          )}
+        </fieldset>
 
         {/* Measurement section */}
         {!isEdit && (

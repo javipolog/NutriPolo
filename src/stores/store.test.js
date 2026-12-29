@@ -1,4 +1,5 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { invoke } from '@tauri-apps/api/tauri';
 
 // Auto-backups read by restoreFromAutoBackup (replaces the Rust IPC commands)
 const files = {};
@@ -101,10 +102,10 @@ describe('persistence', () => {
     expect(JSON.parse(saved['nutripolo-storage']).split).toBe(true);
     const backup = saved['nutripolo-invoices'];
     delete saved['nutripolo-invoices'];
-    const { getLoadFailure, clearLoadFailure } = await import('./store');
+    const { getLoadFailure, restartStorage } = await import('./store');
     await useStore.persist.rehydrate();
     expect(getLoadFailure()).toMatchObject({ key: 'nutripolo-invoices', error: 'missing' });
-    clearLoadFailure();
+    restartStorage();
     saved['nutripolo-invoices'] = backup;
   });
 
@@ -183,13 +184,90 @@ describe('persistence', () => {
   it('does not start empty when the main file is gone but the parts are there', async () => {
     splitFiles();
     delete saved['nutripolo-storage'];
-    const { getLoadFailure, clearLoadFailure } = await import('./store');
+    const { getLoadFailure, restartStorage } = await import('./store');
     await useStore.persist.rehydrate();
     expect(getLoadFailure()).toMatchObject({ key: 'nutripolo-storage', error: 'missing' });
     useStore.getState().setSidebarCollapsed(true);
     await flushAllPending();
     expect(JSON.parse(saved['nutripolo-clients'])).toHaveLength(1);
-    clearLoadFailure();
+    restartStorage();
+  });
+
+  // What the load error screen does: files set aside, saving restarted, backup applied
+  const recover = async (backup) => {
+    const { STORE_KEYS, restartStorage } = await import('./store');
+    for (const k of STORE_KEYS) delete saved[k];
+    restartStorage();
+    if (backup) await useStore.getState().applyBackup(readBackup(backup), { safety: false });
+    else useStore.setState({});
+    return flushAllPending();
+  };
+  const backupOf = (nombre) => ({ version: 17, date: '2026-12-28T08:00:00Z', data: { clients: [{ id: 'k9', nombre }] } });
+  const reopen = async () => {
+    const { getLoadFailure } = await import('./store');
+    useStore.setState(initial, true);
+    await useStore.persist.rehydrate();
+    expect(getLoadFailure()).toBeNull();
+    return useStore.getState().clients.map(c => c.nombre);
+  };
+
+  it.each([
+    ['the main file cut short', 'nutripolo-storage', '{"version":17,"sta'],
+    ['the main file empty', 'nutripolo-storage', ''],
+    ['a part cut short', 'nutripolo-clients', '[{"id":'],
+  ])('saves again after recovering from %s', async (_, key, content) => {
+    splitFiles();
+    saved[key] = content;
+    const { getLoadFailure } = await import('./store');
+    useStore.setState(initial, true);
+    await useStore.persist.rehydrate();
+    expect(getLoadFailure()).not.toBeNull();
+
+    expect(await recover(backupOf('Restaurada'))).toBe(true);
+    expect(await reopen()).toEqual(['Restaurada']);
+    // And what is added afterwards
+    useStore.getState().addClient({ nombre: 'Nueva' });
+    expect(await flushAllPending()).toBe(true);
+    expect((await reopen()).sort()).toEqual(['Nueva', 'Restaurada']);
+  });
+
+  it('writes every file when starting empty, also the second time', async () => {
+    const { STORE_KEYS } = await import('./store');
+    useStore.setState(initial, true);
+    expect(await recover(null)).toBe(true);
+    expect(await recover(null)).toBe(true);
+    expect(STORE_KEYS.filter(k => !(k in saved))).toEqual([]);
+    expect(await reopen()).toEqual([]);
+  });
+
+  describe('through Tauri', () => {
+    beforeEach(async () => {
+      await flushAllPending();
+      globalThis.window = { __TAURI_IPC__: () => {} };
+    });
+    afterEach(() => { delete globalThis.window; });
+
+    it('says when a write failed, and waits for the ones already on their way', async () => {
+      useStore.getState().addClient({ nombre: 'Ana' });
+      const real = invoke.getMockImplementation();
+      invoke.mockImplementation(async (cmd, args) => { if (cmd === 'save_data') throw 'disk full'; return real(cmd, args); });
+      expect(await flushAllPending()).toBe(false);
+      expect(useStore.getState().saveError).toBe('disk full');
+
+      let finish;
+      invoke.mockImplementation((cmd, args) => (cmd === 'save_data'
+        ? new Promise(resolve => { finish = () => resolve(real(cmd, args)); }) : real(cmd, args)));
+      const first = flushAllPending();
+      let secondDone = false;
+      const second = flushAllPending().then(ok => { secondDone = true; return ok; });
+      await new Promise(r => setTimeout(r, 5));
+      expect(secondDone).toBe(false);
+      invoke.mockImplementation(real);
+      finish();
+      expect(await first).toBe(true);
+      expect(await second).toBe(true);
+      expect(JSON.parse(files['nutripolo-clients']).some(c => c.nombre === 'Ana')).toBe(true);
+    });
   });
 });
 
@@ -272,8 +350,8 @@ describe('measurements', () => {
   });
 });
 
-// Issuing needs the professional's NIF; drafts do not.
-const withNif = () => useStore.setState(s => ({ config: { ...s.config, nif: '00000000T' } }));
+// Issuing needs the professional's NIF and the client's record; drafts do not.
+const withNif = () => useStore.setState(s => ({ config: { ...s.config, nif: '00000000T' }, clients: [{ id: 'k1', nombre: 'Ana' }] }));
 const issue = (fecha, extra = {}) => {
   const draft = useStore.getState().saveInvoiceDraft({ fecha, clienteId: 'k1', items: [{ id: 'l', descripcion: 'Consulta', cantidad: 1, precioUnitario: 40 }], ...extra });
   const result = useStore.getState().issueInvoice(draft.id);
@@ -325,6 +403,83 @@ describe('invoices', () => {
     expect(updated).toMatchObject({ estado: 'anulada', rectificadaPor: [corrective.id] });
   });
 
+  const correct = (original, extra = {}) => {
+    const draft = useStore.getState().createCorrectiveDraft(original.id);
+    useStore.getState().saveInvoiceDraft({ motivoRectificacion: 'Error', ...extra }, draft.id);
+    return useStore.getState().issueInvoice(draft.id);
+  };
+  const line = (precioUnitario) => [{ id: 'l', descripcion: 'Consulta', cantidad: 1, precioUnitario }];
+  const byId = (id) => useStore.getState().invoices.find(i => i.id === id);
+
+  it('does not issue without a client record, without a date or for a later day', () => {
+    const codes = (data) => {
+      const draft = useStore.getState().saveInvoiceDraft({ fecha: '2026-03-01', clienteId: 'k1', items: line(40), ...data });
+      return (useStore.getState().issueInvoice(draft.id).problems || []).map(p => p.code);
+    };
+    expect(codes({ clienteId: 'deleted' })).toEqual(['recipient_name']);
+    expect(codes({ fecha: '' })).toEqual(['date_missing']);
+    const tomorrow = new Date(Date.now() + 36 * 3600e3).toISOString().slice(0, 10);
+    expect(codes({ fecha: tomorrow })).toEqual(['date_future']);
+    expect(useStore.getState().invoices.some(i => i.numero)).toBe(false);
+  });
+
+  it('cancels to the cent with IRPF, and only once', () => {
+    useStore.setState({ clients: [{ id: 'k1', nombre: 'Clínica', nif: 'B00000000', calle: 'C/ Sol 2' }] });
+    const original = issue('2026-03-02', { items: line(45.5), irpfPct: 15 });
+    expect(original.total).toBe(38.67);
+    const other = useStore.getState().createCorrectiveDraft(original.id);   // a second draft, left behind
+    const corrective = correct(original).invoice;
+    expect(corrective.total).toBe(-38.67);
+    expect(byId(original.id).estado).toBe('anulada');
+    useStore.getState().saveInvoiceDraft({ motivoRectificacion: 'Otra vez' }, other.id);
+    expect(useStore.getState().issueInvoice(other.id).problems.map(p => p.code)).toEqual(['already_cancelled']);
+  });
+
+  it('cancels the original once several partial corrections add up to it, never beyond', () => {
+    const original = issue('2026-03-02');
+    expect(correct(original, { items: line(-10) }).ok).toBe(true);
+    expect(byId(original.id).estado).toBe('pendiente');
+    expect(correct(original).problems.map(p => p.code)).toEqual(['exceeds_original']);
+    expect(correct(original, { items: line(-30) }).ok).toBe(true);
+    expect(byId(original.id)).toMatchObject({ estado: 'anulada' });
+    expect(byId(original.id).rectificadaPor).toHaveLength(2);
+  });
+
+  it('corrects an invoice of a deleted client, and remembers that it had been paid', () => {
+    const original = issue('2026-03-02');
+    useStore.getState().updateInvoice(original.id, { estado: 'pagada', fechaCobro: '2026-03-03' });
+    useStore.setState({ clients: [] });
+    const { invoice } = correct(original);
+    expect(invoice.destinatario.nombre).toBe('Ana');
+    expect(byId(original.id)).toMatchObject({ estado: 'anulada', fechaCobro: '2026-03-03' });
+    // Saving the form of a cancelled invoice changes neither
+    useStore.getState().updateInvoice(original.id, { estado: 'pagada', fechaCobro: '' });
+    expect(byId(original.id)).toMatchObject({ estado: 'anulada', fechaCobro: '2026-03-03' });
+  });
+
+  it('keeps issued invoices as they are now when a backup from before is restored', async () => {
+    const early = issue('2026-03-02');
+    const draft = useStore.getState().saveInvoiceDraft({ fecha: '2026-03-04', clienteId: 'k1', items: line(40) });
+    const paid = issue('2026-03-03');
+    const untouched = issue('2026-03-03');
+    const data = JSON.parse(JSON.stringify({ clients: useStore.getState().clients, invoices: useStore.getState().invoices }));
+    // After the copy: the draft is issued, one is cancelled and another paid
+    const number = useStore.getState().issueInvoice(draft.id).invoice.numero;
+    correct(early);
+    useStore.getState().updateInvoice(paid.id, { estado: 'pagada', fechaCobro: '2026-03-05' });
+
+    const { keptInvoices } = await useStore.getState().applyBackup(readBackup({ version: 17, data }));
+    expect(keptInvoices).toBe(4);   // those three and the corrective one
+    expect(byId(draft.id).numero).toBe(number);
+    expect(byId(early.id).estado).toBe('anulada');
+    expect(byId(paid.id)).toMatchObject({ estado: 'pagada', fechaCobro: '2026-03-05' });
+    expect(byId(untouched.id).estado).toBe('pendiente');
+    // No number is handed out twice
+    expect(issue('2026-03-10').numero).toBe('NP-2026-005');
+    const numbers = useStore.getState().invoices.map(i => i.numero);
+    expect(new Set(numbers).size).toBe(numbers.length);
+  });
+
   it('keeps the client data on the invoice when the client record changes', () => {
     useStore.setState({ clients: [{ id: 'k1', nombre: 'Ana', nif: '11111111H' }] });
     const inv = issue('2026-03-02');
@@ -334,8 +489,6 @@ describe('invoices', () => {
 });
 
 describe('undo', () => {
-  beforeEach(withNif);
-
   it('restores a deleted draft', () => {
     const draft = useStore.getState().saveInvoiceDraft({ fecha: '2026-03-01', clienteId: 'k1', items: [] });
     useStore.getState().deleteInvoice(draft.id);
@@ -434,6 +587,24 @@ describe('restoring a backup', () => {
     useStore.setState({ sentByEvent: {} });
     await useStore.getState().restoreFromAutoBackup(key.slice('backup-'.length));
     expect(useStore.getState().sentByEvent).toEqual({ g1: { reminders: sent } });
+  });
+
+  it('does not send again what went out for an appointment deleted or imported again since the copy', async () => {
+    const sent = { email: { status: 'sent', slot: '2026-02-03T10:00' } };
+    const appointment = (id, googleEventId, extra) => ({ id, googleEventId, clienteId: 'k1', fecha: '2026-02-03', hora: '10:00', estado: 'programada', ...extra });
+    files['backup-2026-02-01'] = JSON.stringify({ version: 17, data: {
+      clients: [{ id: 'k1', nombre: 'Ana' }], consultations: [appointment('old1', 'g1'), appointment('old2', 'g2')],
+    } });
+    useStore.setState({
+      clients: [{ id: 'k1', nombre: 'Ana' }],
+      consultations: [appointment('new1', 'g1', { reminders: sent }), appointment('new3', 'g3', { reminders: sent })],
+      sentByEvent: { g2: { reminders: sent } },
+    });
+    await useStore.getState().restoreFromAutoBackup('2026-02-01');
+    const s = useStore.getState();
+    expect(s.consultations.map(c => c.reminders)).toEqual([sent, sent]);
+    // Not in the copy: it comes back with the next sync, already reminded
+    expect(s.sentByEvent).toEqual({ g3: { reminders: sent } });
   });
 
   it('includes the patient inbox in new backups', async () => {
@@ -584,5 +755,46 @@ describe('agenda and clients without losing what happened', () => {
     expect(copy.version).toBe(16);
     expect(copy.data.clients[0].nombre).toBe('Ana');
     expect(JSON.parse(files['backup-safety-info']).reason).toBe('update');
+  });
+});
+
+describe('daily work', () => {
+  const S = () => useStore.getState();
+
+  it('closes appointments without marking them for Google', () => {
+    useStore.setState({ consultations: [
+      { id: 'a', estado: 'programada', localUpdatedAt: 'x' }, { id: 'b', estado: 'programada', localUpdatedAt: 'x' },
+    ] });
+    S().setConsultationsEstado(['a'], 'completada');
+    expect(S().consultations).toEqual([
+      { id: 'a', estado: 'completada', localUpdatedAt: 'x' }, { id: 'b', estado: 'programada', localUpdatedAt: 'x' },
+    ]);
+  });
+
+  it('a delivered plan is activated, and undoing it restores both', () => {
+    const plans = [{ id: 'old', clienteId: 'c', estado: 'activo' }, { id: 'new', clienteId: 'c', estado: 'borrador' }];
+    useStore.setState({ nutritionPlans: plans });
+    const before = S().markPlanDelivered('new');
+    expect(S().nutritionPlans.map(p => p.estado)).toEqual(['completado', 'activo']);
+    expect(S().markPlanDelivered('new')).toBeNull();
+    S().setPlansEstado(before);
+    expect(S().nutritionPlans).toEqual(plans);
+  });
+
+  it('a finished plan set active again replaces the one in force', () => {
+    const plans = [{ id: 'now', clienteId: 'c', estado: 'activo' }, { id: 'old', clienteId: 'c', estado: 'completado' }];
+    useStore.setState({ nutritionPlans: plans });
+    const before = S().activatePlan('old');
+    expect(S().nutritionPlans.map(p => p.estado)).toEqual(['completado', 'activo']);
+    S().setPlansEstado(before);
+    expect(S().nutritionPlans).toEqual(plans);
+  });
+
+  it('an alert opens the whole list, and any navigation drops the focus', () => {
+    useStore.setState({ selectedClientId: 'c', clientSearch: 'ana', clientFilters: { estado: 'inactivo', objetivo: 'all' } });
+    S().openView('clients', { list: 'followups' });
+    expect(S()).toMatchObject({ currentView: 'clients', viewFocus: { list: 'followups' }, selectedClientId: null, clientSearch: '', clientFilters: { estado: 'all' } });
+    S().setCurrentView('clients');
+    expect(S().viewFocus).toBeNull();
   });
 });

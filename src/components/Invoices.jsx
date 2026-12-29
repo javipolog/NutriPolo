@@ -1,12 +1,16 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useDeferredValue } from 'react';
 import { Plus, Trash2, Edit2, Receipt, Search, FileDown, Mail, FileSpreadsheet } from 'lucide-react';
-import { Button, EmptyState, StatusBadge, useToast, useConfirm } from './UI';
-import useStore, { formatCurrency, formatDate, canDeleteInvoice, errMsg } from '../stores/store';
+import { Button, EmptyState, SegmentedControl, ShowMore, StatusBadge, useToast, useConfirm } from './UI';
+import useStore, { formatCurrency, formatDate, canDeleteInvoice, errMsg, filterVisibleConsultations } from '../stores/store';
 import { useT, plural } from '../i18n';
 import { InvoiceModal, downloadInvoicePdf } from './InvoiceModal';
 import { SendEmailModal } from './SendEmailModal';
+import { UnbilledConsultations } from './UnbilledConsultations';
+import { useOpenFocused } from '../hooks/useOpenFocused';
+import { useShowMore } from '../hooks/useShowMore';
+import { foldText } from '../services/search';
 import {
-  isIssued, isCorrective, invoiceClientName, issuedInPeriod, periodTotals, incomeBookCsv, quarterOf, countsInTotals,
+  isIssued, isCorrective, invoiceClientName, issuedInPeriod, periodTotals, incomeBookCsv, quarterOf, countsInTotals, invoiceStatus, outstanding, unbilledByClient,
 } from '../services/invoicing';
 import { save } from '@tauri-apps/api/dialog';
 import { writeTextFile } from '@tauri-apps/api/fs';
@@ -29,34 +33,49 @@ export const Invoices = () => {
   const [filterQuarter, setFilterQuarter] = useState(0);
   const [filterEstado, setFilterEstado] = useState('all');
 
+  // Completed consultations still to bill (tab, and the alert in Inicio)
+  const allConsultations = useStore(s => s.consultations);
+  const googleConfig = useStore(s => s.config?.googleCalendar);
+  const showUnbilled = useStore(s => s.viewFocus?.list === 'unbilled');
+  const openView = useStore(s => s.openView);
+  const clearViewFocus = useStore(s => s.clearViewFocus);
+  const unbilled = useMemo(
+    () => unbilledByClient(filterVisibleConsultations(allConsultations, googleConfig), invoices),
+    [allConsultations, googleConfig, invoices]
+  );
+  const unbilledCount = unbilled.reduce((n, g) => n + g.consultations.length, 0);
+  useOpenFocused(invoices, inv => { setEditInvoice(inv); setShowModal(true); });
+
   const years = useMemo(() => {
     const ys = new Set(invoices.map(i => i.fecha?.slice(0, 4)).filter(Boolean));
     ys.add(String(new Date().getFullYear()));
     return [...ys].sort().reverse();
   }, [invoices]);
 
-  const statusOf = (inv) => (!isIssued(inv) ? 'borrador' : inv.estado === 'pendiente' ? 'emitida' : inv.estado);
+  // Text to search in, prepared once: typing must not go through every client again
+  const searchText = useMemo(() => new Map(invoices.map(inv => [inv.id, foldText(
+    [inv.numero, invoiceClientName(inv, clients), inv.concepto, ...(inv.items || []).map(i => i.descripcion)].join('\n')
+  )])), [invoices, clients]);
+  const query = useDeferredValue(search);
 
   const filtered = useMemo(() => {
-    const q = search.toLowerCase();
+    const q = foldText(query);
     return invoices.filter(inv => {
       if (filterYear !== 'all' && inv.fecha?.slice(0, 4) !== filterYear) return false;
       if (filterYear !== 'all' && filterQuarter && quarterOf(inv.fecha) !== filterQuarter) return false;
-      if (filterEstado !== 'all' && statusOf(inv) !== filterEstado) return false;
-      if (q) {
-        const name = invoiceClientName(inv, clients).toLowerCase();
-        if (!inv.numero?.toLowerCase().includes(q) && !name.includes(q) && !inv.concepto?.toLowerCase().includes(q)) return false;
-      }
-      return true;
+      if (filterEstado !== 'all' && invoiceStatus(inv) !== filterEstado) return false;
+      return !q || searchText.get(inv.id).includes(q);
     }).sort((a, b) => {
       // Drafts first, then by number (newest first)
       if (isIssued(a) !== isIssued(b)) return isIssued(a) ? 1 : -1;
       return (b.numero || '').localeCompare(a.numero || '', undefined, { numeric: true });
     });
-  }, [invoices, clients, search, filterYear, filterQuarter, filterEstado]);
+  }, [invoices, searchText, query, filterYear, filterQuarter, filterEstado]);
+  const { visible, remaining, showMore } = useShowMore(filtered, { resetKey: [query, filterYear, filterQuarter, filterEstado].join('|') });
 
   // Figures of the period: issued invoices only (drafts are not income yet)
-  const totals = useMemo(() => periodTotals(filtered.filter(isIssued)), [filtered]);
+  const totals = useMemo(() => periodTotals(filtered.filter(isIssued), invoices), [filtered, invoices]);
+  const toCollect = useMemo(() => outstanding(filtered, invoices), [filtered, invoices]);
   const drafts = filtered.filter(i => !isIssued(i)).length;
 
   const handleDelete = async (inv) => {
@@ -127,6 +146,18 @@ export const Invoices = () => {
         </div>
       </div>
 
+      <SegmentedControl
+        ariaLabel={t.invoices_title}
+        value={showUnbilled ? 'unbilled' : 'invoices'}
+        onChange={v => (v === 'unbilled' ? openView('invoices', { list: 'unbilled' }) : clearViewFocus())}
+        options={[
+          { value: 'invoices', label: t.invoices_title },
+          { value: 'unbilled', label: `${t.unbilled_tab} (${unbilledCount})` },
+        ]}
+      />
+
+      {showUnbilled ? <UnbilledConsultations groups={unbilled} /> : (
+      <>
       {/* Filters */}
       <div className="flex flex-wrap gap-2">
         <div className="relative flex-1 min-w-48">
@@ -179,11 +210,13 @@ export const Invoices = () => {
             { label: t.invoices_base, value: totals.base, hint: t.invoices_base_hint },
             { label: t.invoices_irpf_withheld, value: totals.irpf, hint: t.invoices_irpf_hint },
             { label: t.invoices_paid, value: totals.cobrado, tone: 'text-success' },
-            { label: t.invoices_pending, value: totals.total - totals.cobrado, tone: 'text-warning' },
+            { label: t.invoices_pending, value: toCollect.pendiente, tone: 'text-warning',
+              note: toCollect.devolver > 0 ? t.invoices_to_refund.replace('{amount}', formatCurrency(toCollect.devolver)) : null },
           ].map(card => (
             <div key={card.label} title={card.hint} className="bg-white border border-sage-200 rounded-soft p-3 text-center shadow-card">
               <p className="text-xs text-sage-500">{card.label}</p>
               <p className={`text-lg font-bold tabular-nums ${card.tone || 'text-sage-800'}`}>{formatCurrency(card.value)}</p>
+              {card.note && <p className="text-[11px] text-sage-500 tabular-nums">{card.note}</p>}
             </div>
           ))}
         </div>
@@ -215,7 +248,7 @@ export const Invoices = () => {
               </tr>
             </thead>
             <tbody className="divide-y divide-sage-100">
-              {filtered.map(inv => {
+              {visible.map(inv => {
                 const issued = isIssued(inv);
                 const loc = inv.locationId ? locations.find(l => l.id === inv.locationId) : null;
                 const label = inv.numero || t.invoice_status_draft;
@@ -237,7 +270,7 @@ export const Invoices = () => {
                       )}
                     </td>
                     <td className="px-4 py-3 text-right tabular-nums font-semibold text-sage-800">{formatCurrency(inv.total ?? inv.importe)}</td>
-                    <td className="px-4 py-3 text-center"><StatusBadge status={statusOf(inv)} /></td>
+                    <td className="px-4 py-3 text-center"><StatusBadge status={invoiceStatus(inv)} /></td>
                     <td className="px-4 py-3">
                       <div className="flex items-center justify-end gap-1">
                         {issued && (
@@ -266,6 +299,9 @@ export const Invoices = () => {
             </tbody>
           </table>
         </div>
+      )}
+      <ShowMore remaining={remaining} onClick={showMore} />
+      </>
       )}
 
       {showModal && (

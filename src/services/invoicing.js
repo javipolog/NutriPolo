@@ -25,6 +25,7 @@ export const isIssued = (invoice) => !!invoice?.emitidaAt;
 export const isCorrective = (invoice) => invoice?.tipo === 'rectificativa';
 export const seriesOf = (invoice) => (isCorrective(invoice) ? SERIES.rectificativa : SERIES.ordinaria);
 
+const cents = (n) => Math.round((Number(n) || 0) * 100);
 const clean = (v) => (typeof v === 'string' ? v.trim() : v) || '';
 
 /** The issuer's data as printed on the invoice. */
@@ -106,24 +107,41 @@ export function lastIssuedOfSeries(invoices = [], fecha, serie = SERIES.ordinari
 /**
  * What stops an invoice from being issued, as { code, ... } objects:
  *   issuer_nif         → the issuer's NIF is missing (Settings)
+ *   recipient_name     → no client, or its record is gone
+ *   date_missing       → no date (it would never reach the income book)
+ *   date_future        → dated after `today` (it would block the series until then)
  *   recipient_nif      → invoice with IRPF withholding (a company or a
  *   recipient_address    professional) without the client's NIF / address
  *   date_before_last   → dated before the last issued invoice of its series
  *                        (numbers must follow the dates): { last }
  *   corrective_reason  → a corrective invoice without its reason
+ *   date_before_original → a corrective invoice dated before the one it corrects
+ *   already_cancelled  → the invoice it corrects is already cancelled
+ *   exceeds_original   → it takes off more than what is left of that invoice
  */
-export function issueProblems(invoice, client, config, invoices = []) {
+export function issueProblems(invoice, client, config, invoices = [], today = '') {
   const problems = [];
+  const fecha = invoice?.fecha || '';
   const emisor = issuerSnapshot(config);
   const destinatario = recipientSnapshot(client);
   if (!emisor.nif) problems.push({ code: 'issuer_nif' });
+  if (!destinatario.nombre) problems.push({ code: 'recipient_name' });
+  if (!/^20\d{2}-\d{2}-\d{2}$/.test(fecha)) problems.push({ code: 'date_missing' });
+  else if (today && fecha > today) problems.push({ code: 'date_future' });
   if ((Number(invoice?.irpfPct) || 0) > 0) {
     if (!destinatario.nif) problems.push({ code: 'recipient_nif' });
     if (!destinatario.calle) problems.push({ code: 'recipient_address' });
   }
   const last = lastIssuedOfSeries(invoices.filter(i => i.id !== invoice?.id), invoice?.fecha, seriesOf(invoice));
-  if (last && (invoice?.fecha || '') < (last.fecha || '')) problems.push({ code: 'date_before_last', last });
-  if (isCorrective(invoice) && !clean(invoice?.motivoRectificacion)) problems.push({ code: 'corrective_reason' });
+  if (last && fecha && fecha < (last.fecha || '')) problems.push({ code: 'date_before_last', last });
+  if (isCorrective(invoice)) {
+    if (!clean(invoice.motivoRectificacion)) problems.push({ code: 'corrective_reason' });
+    if (fecha && fecha < (invoice.rectificaFecha || '')) problems.push({ code: 'date_before_original' });
+    const original = invoices.find(i => i.id === invoice.rectificaA);
+    if (original?.estado === 'anulada') problems.push({ code: 'already_cancelled' });
+    else if (original && cents(original.baseImponible) >= 0
+      && netAfter(original, [...correctivesOf(original, invoices), invoice]).base < 0) problems.push({ code: 'exceeds_original' });
+  }
   return problems;
 }
 
@@ -171,9 +189,24 @@ export function correctiveDraft(original, { fecha, generateId }) {
   };
 }
 
-/** Whether issuing `corrective` cancels its original in full (totals add up to zero). */
-export function cancelsInFull(corrective, original) {
-  return Math.round(((corrective?.total ?? 0) + (original?.total ?? 0)) * 100) === 0;
+/** Issued corrective invoices of `original`. */
+export const correctivesOf = (original, invoices = []) =>
+  invoices.filter(i => isCorrective(i) && isIssued(i) && i.rectificaA === original.id);
+
+/** What is left of an invoice after its corrective ones, in cents. */
+const netAfter = (original, correctives) => ({
+  base: correctives.reduce((s, i) => s + cents(i.baseImponible), cents(original.baseImponible)),
+  total: correctives.reduce((s, i) => s + cents(i.total), cents(original.total)),
+});
+
+/**
+ * Whether `correctives` (one, or several partial ones) cancel their original
+ * in full. Each one rounds its own taxes, so the totals may be a cent apart.
+ */
+export function cancelsInFull(correctives, original) {
+  const list = [].concat(correctives);
+  const net = netAfter(original, list);
+  return list.length > 0 && net.base === 0 && Math.abs(net.total) <= list.length;
 }
 
 // ---- consultations -------------------------------------------------------------
@@ -188,6 +221,23 @@ export function billedConsultationIds(invoices = []) {
     .flatMap(inv => (inv.items || []).map(item => item.consultationId).filter(Boolean)));
 }
 
+/**
+ * Completed consultations not on any invoice, by client, the client with the
+ * most recent one first: [{ clienteId, consultations }] (newest first in each).
+ */
+export function unbilledByClient(consultations = [], invoices = []) {
+  const billed = billedConsultationIds(invoices);
+  const groups = new Map();
+  const pending = consultations
+    .filter(c => c.estado === 'completada' && c.clienteId && !billed.has(c.id))
+    .sort((a, b) => (b.fecha || '').localeCompare(a.fecha || ''));
+  for (const c of pending) {
+    if (!groups.has(c.clienteId)) groups.set(c.clienteId, []);
+    groups.get(c.clienteId).push(c);
+  }
+  return [...groups].map(([clienteId, list]) => ({ clienteId, consultations: list }));
+}
+
 // ---- income book -----------------------------------------------------------------
 
 export const quarterOf = (fecha) => (fecha ? Math.floor((parseInt(fecha.slice(5, 7), 10) - 1) / 3) + 1 : 0);
@@ -199,8 +249,6 @@ export function issuedInPeriod(invoices = [], year, quarter = 0) {
     .sort((a, b) => (a.fecha || '').localeCompare(b.fecha || '') || (a.numero || '').localeCompare(b.numero || '', undefined, { numeric: true }));
 }
 
-const cents = (n) => Math.round((Number(n) || 0) * 100);
-
 /**
  * An invoice that adds to the period totals. A cancelled one with its
  * corrective invoice counts (the corrective, negative, cancels it out, as in
@@ -209,11 +257,73 @@ const cents = (n) => Math.round((Number(n) || 0) * 100);
  */
 export const countsInTotals = (inv) => inv.estado !== 'anulada' || !!inv.rectificadaPor?.length;
 
+// ---- payment -----------------------------------------------------------------------
+
+/** Status to show: 'borrador' | 'emitida' (not paid yet) | 'pagada' | 'anulada'. */
+export const invoiceStatus = (inv) => (!isIssued(inv) ? 'borrador' : inv.estado === 'pendiente' ? 'emitida' : inv.estado);
+
+/**
+ * The invoices whose amount really changed hands (a corrective one, negative:
+ * given back). A draft never did; a cancelled invoice did if it had been paid
+ * before (it keeps its `fechaCobro`); and a corrective one of an invoice that
+ * was never paid gives nothing back, whatever its status says.
+ */
+export function collectedInvoices(invoices = []) {
+  const byId = new Map(invoices.map(i => [i.id, i]));
+  const received = (inv) => isIssued(inv) && countsInTotals(inv)
+    && (inv.estado === 'pagada' || (inv.estado === 'anulada' && !!inv.fechaCobro));
+  return invoices.filter(inv => {
+    if (!received(inv)) return false;
+    const original = isCorrective(inv) && cents(inv.total) < 0 ? byId.get(inv.rectificaA) : null;
+    return !original || received(original);
+  });
+}
+
+/**
+ * What is left to collect of the issued invoices, each with its corrective
+ * ones (`all`: every invoice, as a corrective one may be of another period).
+ * A corrective one whose original is not in `invoices` counts for what is
+ * still to pay or give back of it; of an unpaid invoice there is nothing.
+ *   pendiente, count → to collect, and of how many invoices
+ *   devolver         → to give back (paid invoices corrected afterwards)
+ */
+export function outstanding(invoices = [], all = invoices) {
+  const collected = new Set(collectedInvoices(all).map(i => i.id));
+  const correctives = new Map();
+  for (const inv of all) {
+    if (!isIssued(inv) || !isCorrective(inv)) continue;
+    correctives.set(inv.rectificaA, [...(correctives.get(inv.rectificaA) || []), inv]);
+  }
+  const listed = new Set(invoices.map(i => i.id));
+  const ids = new Set(all.map(i => i.id));
+  let pendiente = 0;
+  let count = 0;
+  let devolver = 0;
+  for (const inv of invoices) {
+    if (!isIssued(inv) || !countsInTotals(inv)) continue;
+    // Counted with its original (on its own only if that is gone)
+    if (isCorrective(inv) && ids.has(inv.rectificaA)) {
+      if (listed.has(inv.rectificaA) || collected.has(inv.id)) continue;
+      const amount = cents(inv.total);
+      if (amount > 0) { pendiente += amount; count++; }
+      else if (collected.has(inv.rectificaA)) devolver -= amount;
+      continue;
+    }
+    const net = [inv, ...(correctives.get(inv.id) || [])]
+      .reduce((s, i) => s + (collected.has(i.id) ? 0 : cents(i.total ?? i.importe)), 0);
+    // A cancelled one never paid may be a cent off (see cancelsInFull)
+    if (inv.estado === 'anulada' && !collected.has(inv.id)) continue;
+    if (net > 0) { pendiente += net; count++; } else devolver -= net;
+  }
+  return { pendiente: pendiente / 100, count, devolver: devolver / 100 };
+}
+
 /**
  * Totals of issued invoices (see countsInTotals). `cobrado` is what was
- * actually received (paid invoices).
+ * actually received (collectedInvoices; `all` as in `outstanding`).
  */
-export function periodTotals(invoices = []) {
+export function periodTotals(invoices = [], all = invoices) {
+  const collected = new Set(collectedInvoices(all).map(i => i.id));
   const sum = { base: 0, iva: 0, irpf: 0, total: 0, cobrado: 0 };
   for (const inv of invoices) {
     if (!countsInTotals(inv)) continue;
@@ -221,7 +331,7 @@ export function periodTotals(invoices = []) {
     sum.iva += cents(inv.ivaImporte);
     sum.irpf += cents(inv.irpfImporte);
     sum.total += cents(inv.total);
-    if (inv.estado === 'pagada') sum.cobrado += cents(inv.total);
+    if (collected.has(inv.id)) sum.cobrado += cents(inv.total);
   }
   return Object.fromEntries(Object.entries(sum).map(([k, v]) => [k, v / 100]));
 }

@@ -1,7 +1,8 @@
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
 import { invoke } from '@tauri-apps/api/tauri';
-import { extractPatientName, normalize as fuzzyNormalize, findBestMatches } from '../services/fuzzyMatcher.js';
+import { activatePlan, deliverPlan } from '../services/planStatus.js';
+import { extractPatientName, normalize as fuzzyNormalize, findBestMatches, pickSuggestion } from '../services/fuzzyMatcher.js';
 import { DEFAULT_REMINDER_CONFIG, reminderSlot } from '../services/reminderService.js';
 import { backupCounts, looksShrunk } from '../services/backupPolicy.js';
 import { PLAN_FORMAT, collectOwnRecipes, mergeOwnRecipes, addMissingRecipes, replaceSeedRecipes } from '../services/planificacion.js';
@@ -9,7 +10,7 @@ import RECETAS_PLANIFICACIONES from '../data/recetasPlanificaciones.json';
 import RECETAS_V15_A_NUEVAS from '../data/recetasPlanificacionesV15.json';
 import {
   isIssued, isCorrective, issuerSnapshot, recipientSnapshot, nextInvoiceNumber, issueProblems, issueFields,
-  correctiveDraft, cancelsInFull, billedConsultationIds, PAYMENT_FIELDS, SERIES,
+  correctiveDraft, correctivesOf, cancelsInFull, billedConsultationIds, PAYMENT_FIELDS, SERIES,
 } from '../services/invoicing.js';
 
 // ============================================
@@ -17,6 +18,7 @@ import {
 // ============================================
 const writeQueue = {};
 const writeTimers = {};
+const inFlight = new Set();   // writes on their way to the disk
 const RETRY_DELAY_MS = 5000;
 
 // Outside Tauri (plain `npm run dev` in a browser) there is no IPC bridge;
@@ -29,28 +31,50 @@ const isTauri = () => typeof window !== 'undefined' && typeof window.__TAURI_IPC
 // state never overwrites the real data on disk.
 let loadFailure = null;
 export const getLoadFailure = () => loadFailure;
-export function clearLoadFailure() { loadFailure = null; }
+
+/**
+ * Start saving from zero after the files on disk were set aside (load error
+ * screen): the failed load is over and every file is written again with the
+ * next change. Clearing only the failure is not enough: a main file that
+ * could not be parsed never finished loading, so nothing would be saved.
+ * Call it right before putting the data to keep in the state.
+ */
+export function restartStorage() {
+  loadFailure = null;
+  for (const key of STORE_KEYS) {
+    clearTimeout(writeTimers[key]);
+    delete writeTimers[key];
+    delete writeQueue[key];
+    delete lastDeps[key];
+  }
+  splitReady = false;
+  partsWritten.clear();
+  loadDone = true;
+  storeLoaded = true;
+}
 
 function reportSaveError(error) {
   const current = useStore.getState().saveError;
   if (current !== error) useStore.setState({ saveError: error });
 }
 
+/** Write a queued value. Resolves to false if it could not be written (it is retried). */
 function flushWrite(name) {
   const queued = writeQueue[name];
-  if (queued === undefined) return Promise.resolve();
+  if (queued === undefined) return Promise.resolve(true);
   delete writeQueue[name];
   // Serialized here, once per write, not on every state change (see setItem).
   const value = typeof queued === 'string' ? queued : JSON.stringify(queued);
   if (!isTauri()) {
     try { localStorage.setItem(name, value); } catch {}
     partWritten(name);
-    return Promise.resolve();
+    return Promise.resolve(true);
   }
-  return invoke('save_data', { key: name, value })
+  const write = invoke('save_data', { key: name, value })
     .then(() => {
       partWritten(name);
       if (useStore.getState().saveError) reportSaveError(null);
+      return true;
     })
     .catch((err) => {
       // Keep the value queued (unless a newer one arrived) and retry.
@@ -58,7 +82,10 @@ function flushWrite(name) {
       clearTimeout(writeTimers[name]);
       writeTimers[name] = setTimeout(() => flushWrite(name), RETRY_DELAY_MS);
       reportSaveError(String(err || 'save_failed'));
+      return false;
     });
+  inFlight.add(write);
+  return write.finally(() => inFlight.delete(write));
 }
 
 async function loadRaw(name) {
@@ -338,13 +365,22 @@ const tauriStorage = {
  * failed (it stays queued and is retried).
  */
 export async function flushAllPending() {
-  const names = new Set([...Object.keys(writeTimers), ...Object.keys(writeQueue)]);
-  await Promise.all([...names].map(name => {
-    clearTimeout(writeTimers[name]);
-    delete writeTimers[name];
-    return flushWrite(name);
-  }));
-  return Object.keys(writeQueue).length === 0;
+  // More than one round: writing the last part queues the main file again
+  // (see partWritten), and that is not a failure.
+  for (let round = 0; round < 5; round++) {
+    const names = Object.keys(writeQueue);
+    if (names.length === 0 && inFlight.size === 0) return true;
+    const results = await Promise.all([
+      ...inFlight,
+      ...names.map(name => {
+        clearTimeout(writeTimers[name]);
+        delete writeTimers[name];
+        return flushWrite(name);
+      }),
+    ]);
+    if (results.includes(false)) return false;
+  }
+  return Object.keys(writeQueue).length === 0 && inFlight.size === 0;
 }
 
 if (typeof window !== 'undefined') {
@@ -473,6 +509,10 @@ export function inferCalendarPurpose(cal) {
 // ============================================
 // INVOICE TOTALS COMPUTATION
 // ============================================
+// Half a cent away from zero, so a corrective invoice (negative) rounds
+// exactly like the one it cancels: Math.round(-682.5) is -682, not -683.
+const roundCents = (n) => Math.sign(n) * Math.round(Math.abs(n)) || 0;
+
 export function computeInvoiceTotals(items = [], ivaPct = 0, irpfPct = 0) {
   // All arithmetic in integer cents to avoid IEEE-754 drift when
   // summing many line items with 21% IVA. ivaPct and irpfPct are
@@ -482,10 +522,10 @@ export function computeInvoiceTotals(items = [], ivaPct = 0, irpfPct = 0) {
   const baseCents = items.reduce((sum, item) => {
     const qty = Number(item.cantidad) || 0;
     const price = Number(item.precioUnitario) || 0;
-    return sum + Math.round(qty * price * 100);
+    return sum + roundCents(qty * price * 100);
   }, 0);
-  const ivaCents  = Math.round(baseCents * iva  / 100);
-  const irpfCents = Math.round(baseCents * irpf / 100);
+  const ivaCents  = roundCents(baseCents * iva  / 100);
+  const irpfCents = roundCents(baseCents * irpf / 100);
   const totalCents = baseCents + ivaCents - irpfCents;
   return {
     baseImponible: baseCents  / 100,
@@ -1079,7 +1119,7 @@ export async function syncGoogleSecrets() {
 const SYNC_FIELDS = [
   'googleEventId', 'sourceCalendarId', 'googleSummary', 'lastSyncedAt', 'remoteUpdated',
   'syncPending', 'syncError', 'syncErrorFor', 'syncAttempts', 'syncConflict', 'conflictShadow',
-  'detachedFromGoogle', 'remoteDeleted', 'restoreRemote',
+  'detachedFromGoogle', 'remoteDeleted', 'remoteKept', 'restoreRemote',
 ];
 
 // Written only by setConsultationReminder / setConsultationReviewRequest. A
@@ -1129,6 +1169,24 @@ export function canPushToCalendar(googleCalendarConfig, calendarId) {
   if (!calendarId) return false;
   const cal = (googleCalendarConfig?.calendars || []).find(c => c.id === calendarId);
   return !!cal && cal.syncMode === 'bidirectional' && cal.purpose !== 'external-clinic' && cal.purpose !== 'personal';
+}
+
+/**
+ * Sync fields of a cancelled consultation the user schedules again. Its event
+ * is cancelled or deleted in Google, and without this the next sync would take
+ * that as a new deletion and remove the consultation: the event is restored
+ * instead. In a calendar NutriPolo cannot write to, a consultation whose event
+ * is gone becomes a local one.
+ */
+function reactivatedSyncFields(googleCalendarConfig, c) {
+  if (!c.googleEventId) return {};
+  const known = (googleCalendarConfig?.calendars || []).some(cal => cal.id === c.sourceCalendarId);
+  if (!known || canPushToCalendar(googleCalendarConfig, c.sourceCalendarId)) {
+    return { restoreRemote: true, remoteDeleted: false };
+  }
+  return c.remoteDeleted
+    ? { googleEventId: undefined, sourceCalendarId: undefined, remoteDeleted: false, detachedFromGoogle: true }
+    : {};
 }
 
 // Undo of a consultation delete: drop its tombstone and ask the next sync to
@@ -1292,6 +1350,26 @@ async function saveSafetyBackup(s) {
   await invoke('save_data', { key: SAFETY_INFO_KEY, value: JSON.stringify({ date: new Date().toISOString() }) });
 }
 
+/**
+ * What must survive when these consultations are dropped and their Google
+ * events imported again: { [googleEventId]: reminders, review request and,
+ * with `patients`, the patient chosen by hand or in the app }.
+ */
+function eventMemory(consultations, { patients = false } = {}) {
+  const out = {};
+  for (const c of consultations || []) {
+    if (!c.googleEventId) continue;
+    const memory = {
+      ...(c.reminders ? { reminders: c.reminders } : {}),
+      ...(c.reviewRequest ? { reviewRequest: c.reviewRequest } : {}),
+      ...(patients && c.clienteId && c.matchedBy !== 'system'
+        ? { clienteId: c.clienteId, matchStatus: c.matchStatus, matchedBy: c.matchedBy } : {}),
+    };
+    if (Object.keys(memory).length) out[c.googleEventId] = memory;
+  }
+  return out;
+}
+
 /** Collections included in backups and exports (config is added stripped). */
 function backupCollections(s) {
   const { clients, measurements, consultations, nutritionPlans, services, invoices, clientDocuments,
@@ -1304,8 +1382,10 @@ function backupCollections(s) {
  * State patch that replaces the data with a backup's (`d` from readBackup).
  * Two things are kept from the current data, because they already happened
  * outside the app:
- *  - invoices issued after the backup (dropping them would hand their
- *    numbers out again), counted in `keptInvoices`;
+ *  - issued invoices: the ones that are not in the backup (dropping them
+ *    would hand their numbers out again) and, for the ones that are, how they
+ *    are now (issued since, cancelled by a corrective one, paid). Counted in
+ *    `keptInvoices`;
  *  - the reminder / review-request status of each consultation (or the
  *    next tick would send them again), and the one kept for events waiting
  *    to be imported again after an agenda reset (`sentByEvent`).
@@ -1315,20 +1395,36 @@ function backupCollections(s) {
  * The undo history belongs to the replaced data, so it is cleared.
  */
 export function restoredState(d, current) {
-  const backupInvoices = d.invoices || [];
+  const issuedNow = new Map((current.invoices || []).filter(isIssued).map(i => [i.id, i]));
+  let updatedInvoices = 0;
+  const backupInvoices = (d.invoices || []).map(i => {
+    const now = issuedNow.get(i.id);
+    if (!now) return i;
+    if (!isIssued(i) || PAYMENT_FIELDS.some(k => (i[k] || '') !== (now[k] || ''))
+      || (i.rectificadaPor || []).length !== (now.rectificadaPor || []).length) updatedInvoices++;
+    return now;
+  });
   const ids = new Set(backupInvoices.map(i => i.id));
   const numbers = new Set(backupInvoices.map(i => i.numero).filter(Boolean));
   const newerInvoices = (current.invoices || []).filter(i => !ids.has(i.id) && !(i.numero && numbers.has(i.numero)));
+  // By id or, for one imported again since the backup, by its Google event
   const sent = new Map((current.consultations || []).filter(c => c.reminders || c.reviewRequest).map(c => [c.id, c]));
+  const sentByEvent = { ...(isPlainObject(current.sentByEvent) ? current.sentByEvent : {}), ...eventMemory(current.consultations) };
   const consultations = (d.consultations || []).map(c => {
-    const now = sent.get(c.id);
+    const now = sent.get(c.id) || (c.googleEventId && sentByEvent[c.googleEventId]);
     return now ? { ...c, reminders: now.reminders ?? c.reminders, reviewRequest: now.reviewRequest ?? c.reviewRequest } : c;
   });
   return {
-    keptInvoices: newerInvoices.length,
-    patch: restoredPatch(d, current, { invoices: [...backupInvoices, ...newerInvoices], consultations }),
+    keptInvoices: newerInvoices.length + updatedInvoices,
+    patch: restoredPatch(d, { ...current, sentByEvent: omitKeys(sentByEvent, consultations.map(c => c.googleEventId)) }, { invoices: [...backupInvoices, ...newerInvoices], consultations }),
   };
 }
+
+const omitKeys = (obj, keys) => {
+  const out = { ...obj };
+  for (const k of keys) if (k) delete out[k];
+  return out;
+};
 
 const isPlainObject = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
 
@@ -1611,6 +1707,10 @@ const useStore = create(
           extra.allDay = false;
         }
 
+        if (!isSyncOp && before?.estado === 'cancelada' && data.estado === 'programada') {
+          Object.assign(extra, reactivatedSyncFields(get().config.googleCalendar, before));
+        }
+
         // Hook: if a user manually changes clienteId on a consultation matched by
         // the sync (pending review, or linked automatically), flip matchStatus to
         // 'manual' and write audit fields.
@@ -1644,14 +1744,10 @@ const useStore = create(
       },
       // Reminders and review requests already sent are remembered by Google
       // event, so the next sync does not import those appointments as if
-      // nothing had been sent (see takeSentStatus).
+      // nothing had been sent (see takeSentStatus). So is their patient, unless
+      // the sync chose it on its own: that one it finds again.
       resetAgenda: (onlyGoogleSynced = false) => set(s => {
-        const sent = { ...(s.sentByEvent || {}) };
-        for (const c of s.consultations) {
-          if (c.googleEventId && (c.reminders || c.reviewRequest)) {
-            sent[c.googleEventId] = { reminders: c.reminders, reviewRequest: c.reviewRequest };
-          }
-        }
+        const sent = { ...(s.sentByEvent || {}), ...eventMemory(s.consultations, { patients: true }) };
         return {
           consultations: onlyGoogleSynced ? s.consultations.filter(c => !c.googleEventId) : [],
           sentByEvent: sent,
@@ -1728,18 +1824,19 @@ const useStore = create(
       patientSuggestions: [],
 
       // Add or dedup a patient suggestion for an unrecognised external-clinic event.
-      // Dedup rules:
+      // Dedup rules (see pickSuggestion: two people with the same name and a
+      // different phone or email are never put together):
       //   - pending-confirm + same (calId, normalizedName): increment occurrences
       //   - pending + same (calId, normalizedName) and new entry is pending-confirm:
       //     upgrade existing to pending-confirm with the new suggestedClienteId/topScore
       //   - pending + same (calId, normalizedName): increment occurrences
       addPatientSuggestion: (suggestion) => {
         const incomingStatus = suggestion.status || 'pending';
-        const existing = get().patientSuggestions.find(sg =>
+        const existing = pickSuggestion(get().patientSuggestions.filter(sg =>
           (sg.status === 'pending' || sg.status === 'pending-confirm') &&
           sg.sourceCalendarId === suggestion.sourceCalendarId &&
           sg.normalizedName === suggestion.normalizedName
-        );
+        ), suggestion);
         if (existing) {
           set(s => ({
             patientSuggestions: s.patientSuggestions.map(sg => {
@@ -1748,6 +1845,8 @@ const useStore = create(
               return {
                 ...sg,
                 occurrences: (sg.occurrences || 1) + 1,
+                contactEmail: sg.contactEmail || suggestion.contactEmail,
+                contactPhone: sg.contactPhone || suggestion.contactPhone,
                 ...(upgraded ? {
                   status: 'pending-confirm',
                   suggestedClienteId: suggestion.suggestedClienteId ?? sg.suggestedClienteId,
@@ -1848,9 +1947,10 @@ const useStore = create(
         get().linkPatientSuggestion(suggestionId, newClienteId);
       },
 
-      // Bulk confirm all pending-confirm suggestions at once
+      // Bulk confirm all pending-confirm suggestions at once, except the
+      // invitations from someone else: those are confirmed one by one
       confirmAllAutoMatches: () => {
-        const pending = get().patientSuggestions.filter(sg => sg.status === 'pending-confirm');
+        const pending = get().patientSuggestions.filter(sg => sg.status === 'pending-confirm' && !sg.external);
         pending.forEach(sg => get().confirmAutoMatch(sg.id));
         return pending.length;
       },
@@ -1934,14 +2034,15 @@ const useStore = create(
         set(s => {
           const calendars = (s.config.googleCalendar?.calendars || []).map(c =>
             c.id === calendarId
-              ? { ...c, massDeletePending: null, lastKnownRemoteCount: null }
+              ? { ...c, massDeletePending: null, keepMissing: false, lastKnownRemoteCount: null }
               : c
           );
           return { config: { ...s.config, googleCalendar: { ...s.config.googleCalendar, calendars } } };
         });
       },
 
-      // Ignore mass-delete once: clear pending AND reset the baseline so the next
+      // Ignore mass-delete once: the next sync keeps the appointments whose event
+      // is gone (`keepMissing`, see _ownEvents). Clear pending AND reset the baseline so the next
       // successful sync re-establishes lastKnownRemoteCount from the current remote
       // count via updateCalendarTracking. Without clearing the baseline, _detectMassDelete
       // sees the same drop on the very next sync and re-suspends immediately.
@@ -1949,7 +2050,7 @@ const useStore = create(
         set(s => {
           const calendars = (s.config.googleCalendar?.calendars || []).map(c =>
             c.id === calendarId
-              ? { ...c, massDeletePending: null, lastKnownRemoteCount: null, lastKnownRemoteSyncAt: null }
+              ? { ...c, massDeletePending: null, keepMissing: true, lastKnownRemoteCount: null, lastKnownRemoteSyncAt: null }
               : c
           );
           return { config: { ...s.config, googleCalendar: { ...s.config.googleCalendar, calendars } } };
@@ -1962,7 +2063,7 @@ const useStore = create(
         set(s => {
           const calendars = (s.config.googleCalendar?.calendars || []).map(c =>
             c.id === calendarId
-              ? { ...c, lastKnownRemoteCount: remoteCount, lastKnownRemoteSyncAt: new Date().toISOString() }
+              ? { ...c, keepMissing: false, lastKnownRemoteCount: remoteCount, lastKnownRemoteSyncAt: new Date().toISOString() }
               : c
           );
           return { config: { ...s.config, googleCalendar: { ...s.config.googleCalendar, calendars } } };
@@ -2000,6 +2101,13 @@ const useStore = create(
       removeConsultationsSync: (ids) => {
         const drop = new Set(ids);
         set(s => ({ consultations: s.consultations.filter(c => !drop.has(c.id)) }));
+      },
+
+      // Close past appointments ("completada" / "no_show"), or reopen them.
+      // Google has no such status, so localUpdatedAt stays: nothing to push.
+      setConsultationsEstado: (ids, estado) => {
+        const which = new Set(ids);
+        set(s => ({ consultations: s.consultations.map(c => (which.has(c.id) ? { ...c, estado } : c)) }));
       },
 
       getTodayConsultations: () => {
@@ -2048,6 +2156,20 @@ const useStore = create(
       },
       updateNutritionPlan: (id, data) => set(s => ({
         nutritionPlans: s.nutritionPlans.map(p => p.id === id ? { ...p, ...data } : p),
+      })),
+      // The patient got the plan (see deliverPlan). Returns the statuses it had
+      // before, for setPlansEstado to undo it, or null if nothing changed.
+      markPlanDelivered: (id) => get()._applyPlanStatus(deliverPlan(get().nutritionPlans, id)),
+      // The same when it is set active by hand, whatever status it had
+      activatePlan: (id) => get()._applyPlanStatus(activatePlan(get().nutritionPlans, id)),
+      _applyPlanStatus: (changes) => {
+        if (!changes) return null;
+        const before = Object.fromEntries(get().nutritionPlans.filter(p => changes[p.id]).map(p => [p.id, p.estado || 'borrador']));
+        get().setPlansEstado(changes);
+        return before;
+      },
+      setPlansEstado: (changes) => set(s => ({
+        nutritionPlans: s.nutritionPlans.map(p => (changes[p.id] ? { ...p, estado: changes[p.id] } : p)),
       })),
       deleteNutritionPlan: (id) => {
         const item = get().nutritionPlans.find(p => p.id === id);
@@ -2181,11 +2303,16 @@ const useStore = create(
         const draft = s.invoices.find(i => i.id === id);
         if (!draft) return { ok: false, problems: [{ code: 'not_found' }] };
         if (isIssued(draft)) return { ok: true, invoice: draft };
-        const client = s.clients.find(c => c.id === draft.clienteId);
-        const problems = issueProblems(draft, client, s.config, s.invoices);
+        const original = isCorrective(draft) ? s.invoices.find(i => i.id === draft.rectificaA) : null;
+        // A corrective invoice can be needed after the client's record was
+        // deleted: it goes to whom the original went to
+        const client = s.clients.find(c => c.id === draft.clienteId) || original?.destinatario;
+        // Totals again: the draft may have been saved by an older version
+        const toIssue = { ...draft, ...invoiceTotalsFields(draft) };
+        const problems = issueProblems(toIssue, client, s.config, s.invoices, todayISO());
         if (problems.length) return { ok: false, problems };
-        const invoice = { ...draft, ...issueFields(draft, client, s.config, s.invoices, new Date().toISOString()) };
-        const original = isCorrective(invoice) ? s.invoices.find(i => i.id === invoice.rectificaA) : null;
+        const invoice = { ...toIssue, ...issueFields(toIssue, client, s.config, s.invoices, new Date().toISOString()) };
+        const cancelled = original && cancelsInFull([...correctivesOf(original, s.invoices), invoice], original);
         set(st => ({
           invoices: st.invoices.map(i => {
             if (i.id === invoice.id) return invoice;
@@ -2193,8 +2320,9 @@ const useStore = create(
               return {
                 ...i,
                 rectificadaPor: [...(i.rectificadaPor || []), invoice.id],
-                // Cancelled in full: its consultations can be billed again
-                ...(cancelsInFull(invoice, i) ? { estado: 'anulada' } : {}),
+                // Cancelled in full: its consultations can be billed again.
+                // `fechaCobro` still tells whether it had been paid.
+                ...(cancelled ? { estado: 'anulada', fechaCobro: i.estado === 'pagada' ? (i.fechaCobro || i.fecha) : '' } : {}),
               };
             }
             return i;
@@ -2212,13 +2340,14 @@ const useStore = create(
       },
 
       // A draft takes any change; an issued invoice only how and when it was
-      // paid (PAYMENT_FIELDS), and is never set to "anulada" by hand.
+      // paid (PAYMENT_FIELDS), and is never set to or from "anulada" by hand.
       updateInvoice: (id, data) => {
         const existing = get().invoices.find(i => i.id === id);
         if (!existing) return;
         if (!isIssued(existing)) { get().saveInvoiceDraft(data, id); return; }
         const allowed = Object.fromEntries(Object.entries(data).filter(([k]) => PAYMENT_FIELDS.includes(k)));
-        if (allowed.estado === 'anulada' && existing.estado !== 'anulada') delete allowed.estado;
+        if (existing.estado === 'anulada') { delete allowed.estado; delete allowed.fechaCobro; }
+        else if (allowed.estado === 'anulada') delete allowed.estado;
         set(s => ({ invoices: s.invoices.map(i => (i.id === id ? { ...i, ...allowed } : i)) }));
       },
 
@@ -2249,13 +2378,29 @@ const useStore = create(
       sidebarCollapsed: false,
       appTheme: 'auto',
       clientSearch: '',
-      clientFilters: { estado: 'all', objetivo: 'all' },
+      clientFilters: { estado: 'all', objetivo: 'all', orden: 'nombre' },
       consultationFilters: { dateRange: 'week', locationId: 'all', tipo: 'all', estado: 'all' },
       plansSection: 'plans', // Planes tab: 'plans' | 'foods' | 'recipes'
+      // Google calendars not up to date at the last check (staleCalendarIds), not
+      // saved: their automatic reminders are held and count as pending.
+      staleCalendars: [],
       settingsFocus: null,   // id of the Settings section to scroll to on opening it (not saved)
 
-      setCurrentView: (view) => set({ currentView: view }),
-      openSettingsAt: (sectionId) => set({ currentView: 'settings', settingsFocus: sectionId }),
+      // What a view was opened for (not saved): `{ list }` shows only those
+      // ('followups' | 'expiring' | 'unbilled'), `{ open: id }` opens that
+      // element (useOpenFocused). Any other navigation clears it.
+      viewFocus: null,
+
+      setCurrentView: (view) => set({ currentView: view, viewFocus: null }),
+      openView: (view, focus) => set({
+        currentView: view,
+        viewFocus: focus,
+        ...(view === 'plans' ? { plansSection: 'plans' } : {}),
+        // The list is shown whole: no open record nor filters left from before
+        ...(view === 'clients' ? { selectedClientId: null, clientSearch: '', clientFilters: { estado: 'all', objetivo: 'all', orden: get().clientFilters?.orden || 'nombre' } } : {}),
+      }),
+      clearViewFocus: () => set({ viewFocus: null }),
+      openSettingsAt: (sectionId) => set({ currentView: 'settings', settingsFocus: sectionId, viewFocus: null }),
       setPlansSection: (section) => set({ plansSection: section }),
       setSidebarCollapsed: (v) => set({ sidebarCollapsed: v }),
       setAppTheme: (theme) => set({ appTheme: theme }),

@@ -3,16 +3,22 @@ import {
   ClipboardList, Plus, Edit2, Trash2, X, ChevronDown, ChevronRight,
   Leaf, Download, Mail, FolderDown, CopyPlus
 } from 'lucide-react';
-import { Button, Modal, Input, Textarea, EmptyState, SegmentedControl, useToast, useConfirm } from './UI';
+import { Button, Modal, Input, Textarea, EmptyState, ListFocusBar, SegmentedControl, ShowMore, useToast, useConfirm } from './UI';
 import { invoke } from '@tauri-apps/api/tauri';
 import useStore, { formatDate, todayISO, generateId, errMsg } from '../stores/store';
 import { useT, plural } from '../i18n';
 import { SendEmailModal } from './SendEmailModal';
 import { PlanificacionEditor } from './plan/PlanificacionEditor';
 import { FoodsView } from './plan/FoodsView';
+import { FoodAlerts } from './client/FoodAlerts';
 import { WebRecipeList } from './plan/WebRecipePicker';
 import { open as openUrl } from '@tauri-apps/api/shell';
 import { PLAN_FORMAT, planificacionStats } from '../services/planificacion';
+import { PLAN_STATUS_LABEL } from '../services/planStatus';
+import { useOpenFocused } from '../hooks/useOpenFocused';
+import { useShowMore } from '../hooks/useShowMore';
+import { ClientBrief } from './client/ClientBrief';
+import { usePlanDelivery } from '../hooks/usePlanDelivery';
 import { generatePlanPdf, planPdfFileName } from '../services/planPdf';
 
 // ─────────────────────────────────────────────────────────────
@@ -156,6 +162,7 @@ const LegacyPlanEditorModal = ({ plan, defaultClientId, onClose }) => {
   const clients = useStore(s => s.clients);
   const addNutritionPlan = useStore(s => s.addNutritionPlan);
   const updateNutritionPlan = useStore(s => s.updateNutritionPlan);
+  const { activate } = usePlanDelivery();
   const toast = useToast();
   const t = useT();
   const isEdit = !!plan;
@@ -213,13 +220,15 @@ const LegacyPlanEditorModal = ({ plan, defaultClientId, onClose }) => {
         grasas: form.macros.grasas ? parseFloat(form.macros.grasas) : null,
       },
     };
+    let id = plan?.id;
     if (isEdit) {
-      updateNutritionPlan(plan.id, data);
+      updateNutritionPlan(id, data);
       toast.success(t.plan_updated);
     } else {
-      addNutritionPlan(data);
+      id = addNutritionPlan(data).id;
       toast.success(t.plan_created);
     }
+    if (data.estado === 'activo' && plan?.estado !== 'activo') activate(id);
     onClose();
   };
 
@@ -285,6 +294,9 @@ const LegacyPlanEditorModal = ({ plan, defaultClientId, onClose }) => {
             <Input type="date" value={form.fechaFin} onChange={e => set('fechaFin', e.target.value)} />
           </div>
         </div>
+
+        <FoodAlerts client={clients.find(c => c.id === form.clienteId)} className="px-3 py-2 rounded-soft border border-danger/20" />
+        <ClientBrief client={clients.find(c => c.id === form.clienteId)} className="px-3 py-2 rounded-soft border border-sage-200" />
 
         {/* Objectives */}
         <div>
@@ -403,13 +415,6 @@ const PLAN_STATUS = {
   archivado:  'bg-sage-100 text-sage-400',
 };
 
-const PLAN_STATUS_LABEL = {
-  borrador:   'plan_status_draft',
-  activo:     'plan_status_active',
-  completado: 'plan_status_completed',
-  archivado:  'plan_status_archived',
-};
-
 // ─────────────────────────────────────────────────────────────
 // Plans tab — plan list
 // ─────────────────────────────────────────────────────────────
@@ -428,11 +433,24 @@ const PlansList = () => {
   const [emailPlan, setEmailPlan] = useState(null);
   const [filterEstado, setFilterEstado] = useState('all');
 
+  const { activate, offer, onEmailed } = usePlanDelivery();
+  useOpenFocused(nutritionPlans, plan => { setEditPlan(plan); setBasePlan(null); setShowModal(true); });
+  // Opened from the "planes por vencer" alert: only those
+  const expiringOnly = useStore(s => s.viewFocus?.list === 'expiring');
+  const clearViewFocus = useStore(s => s.clearViewFocus);
+
   const filtered = useMemo(() => {
+    const expiring = expiringOnly ? new Set(useStore.getState().getExpiringPlans(7).map(p => p.id)) : null;
     return nutritionPlans
-      .filter(p => filterEstado === 'all' || p.estado === filterEstado)
+      .filter(p => (expiring ? expiring.has(p.id) : filterEstado === 'all' || p.estado === filterEstado))
       .sort((a, b) => (b.fechaInicio || '').localeCompare(a.fechaInicio || ''));
-  }, [nutritionPlans, filterEstado]);
+  }, [nutritionPlans, filterEstado, expiringOnly]);
+  const { visible, remaining, showMore } = useShowMore(filtered, { resetKey: `${filterEstado}|${expiringOnly}` });
+
+  const changeEstado = (plan, estado) => {
+    if (estado === 'activo') activate(plan.id);
+    else useStore.getState().setPlansEstado({ [plan.id]: estado });
+  };
 
   const handleDelete = async (plan) => {
     const ok = await confirm({ message: t.plan_confirm_delete.replace('{name}', plan.nombre), danger: true, confirmText: t.delete });
@@ -445,8 +463,8 @@ const PlansList = () => {
     <div className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <SegmentedControl
-          value={filterEstado}
-          onChange={setFilterEstado}
+          value={expiringOnly ? '' : filterEstado}
+          onChange={v => { clearViewFocus(); setFilterEstado(v); }}
           options={[
             { value: 'all',        label: t.all },
             { value: 'borrador',   label: t.plan_status_draft },
@@ -459,7 +477,9 @@ const PlansList = () => {
         </Button>
       </div>
 
-      <p className="text-xs text-sage-500">{filtered.length} plan{filtered.length !== 1 ? 'es' : ''}</p>
+      {expiringOnly && <ListFocusBar text={t.expiring_plans_desc} onClear={() => { clearViewFocus(); setFilterEstado('all'); }} />}
+
+      <p className="text-xs text-sage-500">{plural(t, 'plans_count', filtered.length)}</p>
 
       {filtered.length === 0 ? (
         <EmptyState
@@ -469,7 +489,7 @@ const PlansList = () => {
         />
       ) : (
         <div className="space-y-3">
-          {filtered.map(plan => {
+          {visible.map(plan => {
             const client = clients.find(c => c.id === plan.clienteId);
             const isPlanificacion = plan.formato === PLAN_FORMAT;
             const stats = isPlanificacion ? planificacionStats(plan) : null;
@@ -500,9 +520,17 @@ const PlansList = () => {
                 </div>
 
                 <div className="flex items-center gap-1 shrink-0">
-                  <span className={`text-xs px-2 py-0.5 rounded-badge font-medium mr-1 ${PLAN_STATUS[plan.estado] || 'bg-sage-100 text-sage-500'}`}>
-                    {PLAN_STATUS_LABEL[plan.estado] ? t[PLAN_STATUS_LABEL[plan.estado]] : plan.estado}
-                  </span>
+                  <select
+                    value={plan.estado || 'borrador'}
+                    onChange={e => changeEstado(plan, e.target.value)}
+                    title={t.plan_status_change}
+                    aria-label={`${t.plan_status_change}: ${plan.nombre || ''}`}
+                    className={`text-xs pl-2 pr-1 py-0.5 rounded-badge font-medium mr-1 border border-transparent hover:border-sage-300 focus:outline-none focus:border-wellness-400 cursor-pointer ${PLAN_STATUS[plan.estado] || PLAN_STATUS.borrador}`}
+                  >
+                    {Object.entries(PLAN_STATUS_LABEL)
+                      .filter(([value]) => value !== 'archivado' || plan.estado === 'archivado')
+                      .map(([value, label]) => <option key={value} value={value} className="bg-white text-sage-800">{t[label]}</option>)}
+                  </select>
                   <button
                     onClick={async () => {
                       try {
@@ -517,7 +545,7 @@ const PlansList = () => {
                         if (!filePath) return;
                         await writeBinaryFile(filePath, bytes);
                         invoke('open_file', { path: filePath }).catch(() => {});
-                        toast.success(t.pdf_saved);
+                        offer(plan.id, t.pdf_saved);
                       } catch (e) { toast.error(t.pdf_error.replace('{error}', errMsg(e))); }
                     }}
                     className="p-1.5 rounded-button text-sage-400 hover:text-wellness-600 hover:bg-wellness-50 transition-colors"
@@ -547,7 +575,7 @@ const PlansList = () => {
                           fechaDocumento: todayISO(),
                           notas: '',
                         });
-                        toast.success(t.doc_saved_to_client);
+                        offer(plan.id, t.doc_saved_to_client);
                       } catch (e) { toast.error('Error: ' + errMsg(e)); }
                     }}
                     className="p-1.5 rounded-button text-sage-400 hover:text-wellness-600 hover:bg-wellness-50 transition-colors"
@@ -600,6 +628,7 @@ const PlansList = () => {
               </div>
             );
           })}
+          <ShowMore remaining={remaining} onClick={showMore} />
         </div>
       )}
 
@@ -617,6 +646,7 @@ const PlansList = () => {
           plan={emailPlan.plan}
           pdfBytes={emailPlan.pdfBytes}
           client={clients.find(c => c.id === emailPlan.plan.clienteId)}
+          onSent={how => onEmailed(emailPlan.plan.id, how)}
           onClose={() => setEmailPlan(null)}
         />
       )}

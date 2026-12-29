@@ -9,13 +9,15 @@ import {
     UserPlus, Activity, Bell
 } from 'lucide-react';
 import { Card, StatCard, Button, Badge, EmptyState, StatusBadge, clickableProps } from './UI';
-import useStore, { formatCurrency, formatDate, formatDateShort, filterVisibleConsultations } from '../stores/store';
+import useStore, { formatCurrency, formatDate, formatDateShort, filterVisibleConsultations, todayISO } from '../stores/store';
 import { RemindersPanel, ReviewRequestsPanel } from './RemindersPanel';
 import { useChartTheme } from '../hooks/useChartTheme';
 import { ConsultationModal } from './ConsultationModal';
 import { ClientModal } from './ClientModal';
 import { InvoiceModal } from './InvoiceModal';
-import { billedConsultationIds } from '../services/invoicing';
+import { unbilledByClient, collectedInvoices, invoiceClientName, invoiceStatus, outstanding } from '../services/invoicing';
+import { isPlanInForce } from '../services/planStatus';
+import { AppointmentsToClose } from './AppointmentsToClose';
 import { PlanEditorModal } from './NutritionPlanEditor';
 import { DriveBackupBanner } from './DriveBackupBanner';
 import { useT, useLocale, plural } from '../i18n';
@@ -134,9 +136,7 @@ const QuickStatsRow = ({ todayConsultations, activeClients, activePlans, expirin
     const nowHHMM = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
     const todayCount = todayConsultations.filter(c => c.estado === 'programada' || c.estado === 'completada').length;
     const nextConsultation = todayConsultations.find(c => c.estado === 'programada' && !c.allDay && (c.hora || '') >= nowHHMM);
-    const clientTrend = newClientsPrev > 0
-        ? t.dashboard_new_this_month.replace('{n}', `${newClientsThisMonth >= newClientsPrev ? '+' : ''}${newClientsThisMonth - newClientsPrev}`)
-        : newClientsThisMonth > 0 ? t.dashboard_new_this_month.replace('{n}', `+${newClientsThisMonth}`) : null;
+    const clientDiff = newClientsThisMonth - newClientsPrev;   // shown as "vs last month"
 
     return (
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
@@ -151,9 +151,9 @@ const QuickStatsRow = ({ todayConsultations, activeClients, activePlans, expirin
                 icon={Users}
                 label={t.active_clients}
                 value={activeClients.toString()}
-                subValue={clientTrend || t.dashboard_no_new_clients}
-                trend={newClientsThisMonth > 0 ? `+${newClientsThisMonth}` : null}
-                trendUp={true}
+                subValue={newClientsThisMonth > 0 ? plural(t, 'dashboard_new_this_month', newClientsThisMonth) : t.dashboard_no_new_clients}
+                trend={clientDiff ? `${clientDiff > 0 ? '+' : ''}${clientDiff}` : null}
+                trendUp={clientDiff > 0}
                 color="success"
             />
             <StatCard
@@ -263,6 +263,8 @@ const TodayAgenda = ({ consultations, clients, locations, onNavigate }) => {
 
 const AlertsPanel = ({ followUps, expiringPlans, unbilledCount, upcomingCount, pendingConfirm, pendingReview, onNavigate }) => {
     const t = useT();
+    // Each alert opens the list with exactly the ones it counts
+    const openView = useStore(s => s.openView);
     const alerts = [
         pendingConfirm > 0 && {
             icon: CheckCircle2,
@@ -283,21 +285,21 @@ const AlertsPanel = ({ followUps, expiringPlans, unbilledCount, upcomingCount, p
             color: 'warning',
             title: plural(t, 'dashboard_alert_followup', followUps.length),
             desc: t.pending_followups_desc,
-            action: () => onNavigate('clients'),
+            action: () => openView('clients', { list: 'followups' }),
         },
         expiringPlans.length > 0 && {
             icon: ClipboardList,
             color: 'danger',
             title: plural(t, 'dashboard_alert_expiring', expiringPlans.length),
             desc: t.expiring_plans_desc,
-            action: () => onNavigate('plans'),
+            action: () => openView('plans', { list: 'expiring' }),
         },
         unbilledCount > 0 && {
             icon: Receipt,
             color: 'amber',
             title: plural(t, 'dashboard_alert_unbilled', unbilledCount),
             desc: t.dashboard_alert_unbilled_desc,
-            action: () => onNavigate('invoices'),
+            action: () => openView('invoices', { list: 'unbilled' }),
         },
         upcomingCount > 0 && {
             icon: Calendar,
@@ -435,7 +437,6 @@ const ActivityCharts = ({ consultationsChart, clientsChart, revenueChart }) => {
 
 const RecentInvoices = ({ invoices, clients, onNavigate }) => {
     const t = useT();
-    const clientsById = useMemo(() => new Map(clients.map(c => [c.id, c])), [clients]);
     const recent = [...invoices]
         .sort((a, b) => (b.fecha || '').localeCompare(a.fecha || ''))
         .slice(0, 5);
@@ -474,20 +475,17 @@ const RecentInvoices = ({ invoices, clients, onNavigate }) => {
                             </tr>
                         </thead>
                         <tbody className="divide-y divide-sage-100">
-                            {recent.map(inv => {
-                                const client = clientsById.get(inv.clienteId);
-                                return (
-                                    <tr key={inv.id} className="hover:bg-sage-50 transition-colors">
-                                        <td className="py-3 px-6 font-mono text-sm text-sage-700 whitespace-nowrap">{inv.numero}</td>
-                                        <td className="py-3 px-6 text-sm font-medium text-sage-800">{client?.nombre || '—'}</td>
-                                        <td className="py-3 px-6 text-sm text-sage-500">{formatDate(inv.fecha)}</td>
-                                        <td className="py-3 px-6 text-right tabular-nums font-bold text-sage-900">{formatCurrency(inv.total)}</td>
-                                        <td className="py-3 px-6 text-center">
-                                            <StatusBadge status={inv.estado === 'pendiente' ? 'emitida' : inv.estado} />
-                                        </td>
-                                    </tr>
-                                );
-                            })}
+                            {recent.map(inv => (
+                                <tr key={inv.id} className="hover:bg-sage-50 transition-colors">
+                                    <td className="py-3 px-6 font-mono text-sm text-sage-700 whitespace-nowrap">{inv.numero || '—'}</td>
+                                    <td className="py-3 px-6 text-sm font-medium text-sage-800">{invoiceClientName(inv, clients) || '—'}</td>
+                                    <td className="py-3 px-6 text-sm text-sage-500">{formatDate(inv.fecha)}</td>
+                                    <td className="py-3 px-6 text-right tabular-nums font-bold text-sage-900">{formatCurrency(inv.total)}</td>
+                                    <td className="py-3 px-6 text-center">
+                                        <StatusBadge status={invoiceStatus(inv)} />
+                                    </td>
+                                </tr>
+                            ))}
                         </tbody>
                     </table>
                 </div>
@@ -520,8 +518,9 @@ const RecentActivityFeed = ({ clients, consultations, nutritionPlans, invoices }
             if (p.fechaInicio) all.push({ date: p.fechaInicio, icon: ClipboardList, color: 'info', text: t.activity_plan_created.replace('{name}', p.nombre) });
         });
 
-        invoices.filter(i => i.estado === 'pagada').slice().sort((a, b) => (b.fecha || '').localeCompare(a.fecha || '')).slice(0, 4).forEach(inv => {
-            if (inv.fecha) all.push({ date: inv.fecha, icon: Receipt, color: 'warning', text: t.activity_invoice_paid.replace('{number}', inv.numero).replace('{amount}', formatCurrency(inv.total)) });
+        const paidOn = (i) => i.fechaCobro || i.fecha || '';
+        invoices.filter(i => invoiceStatus(i) === 'pagada').sort((a, b) => paidOn(b).localeCompare(paidOn(a))).slice(0, 4).forEach(inv => {
+            if (paidOn(inv)) all.push({ date: paidOn(inv), icon: Receipt, color: 'warning', text: t.activity_invoice_paid.replace('{number}', inv.numero).replace('{amount}', formatCurrency(inv.total)) });
         });
 
         return all.sort((a, b) => b.date.localeCompare(a.date)).slice(0, 8);
@@ -621,17 +620,11 @@ export const Dashboard = () => {
 
     // Active plans
     const activePlans = useMemo(() =>
-        nutritionPlans.filter(p => p.estado === 'activo').length
+        nutritionPlans.filter(p => isPlanInForce(p, todayISO())).length
     , [nutritionPlans]);
 
-    // Pending invoices
-    const { pendingTotal, pendingCount } = useMemo(() => {
-        const pending = invoices.filter(i => i.estado === 'pendiente');
-        return {
-            pendingTotal: pending.reduce((s, i) => s + (i.total || i.importe || 0), 0),
-            pendingCount: pending.length,
-        };
-    }, [invoices]);
+    // Issued and not collected yet, less what was corrected
+    const { pendiente: pendingTotal, count: pendingCount } = useMemo(() => outstanding(invoices), [invoices]);
 
     // New clients this month vs previous
     const { newClientsThisMonth, newClientsPrev } = useMemo(() => {
@@ -646,16 +639,11 @@ export const Dashboard = () => {
     }, [clients]);
 
     // Unbilled consultations: only those with a client (the ones an invoice can
-    // take), and a cancelled invoice frees its consultations (billedConsultationIds)
-    const unbilledCount = useMemo(() => {
-        const billedIds = billedConsultationIds(invoices);
-        return consultations.filter(c =>
-          c.estado === 'completada' &&
-          c.clienteId &&
-          !billedIds.has(c.id) &&
-          c.matchStatus !== 'auto-pending-review'
-        ).length;
-    }, [consultations, invoices]);
+    // take), and a cancelled invoice frees its consultations (unbilledByClient)
+    const unbilledCount = useMemo(
+        () => unbilledByClient(consultations, invoices).reduce((n, g) => n + g.consultations.length, 0),
+        [consultations, invoices]
+    );
 
     // Last 6 months data for charts
     const last6 = useMemo(() => getLast6Months(locale), [locale]);
@@ -682,16 +670,17 @@ export const Dashboard = () => {
         }))
     , [clients, last6]);
 
+    const collected = useMemo(() => collectedInvoices(invoices), [invoices]);
     const revenueChart = useMemo(() =>
         last6.map(({ year, month, label }) => {
             const prefix = `${year}-${String(month + 1).padStart(2, '0')}`;
             // "Collected": counted in the month it was paid (fechaCobro), not issued
-            const total = invoices
-                .filter(i => i.estado === 'pagada' && (i.fechaCobro || i.fecha)?.startsWith(prefix))
+            const total = collected
+                .filter(i => (i.fechaCobro || i.fecha)?.startsWith(prefix))
                 .reduce((s, i) => s + (i.total || i.importe || 0), 0);
             return { label, value: total };
         })
-    , [invoices, last6]);
+    , [collected, last6]);
 
     const locations = config?.locations || [];
 
@@ -733,6 +722,8 @@ export const Dashboard = () => {
                     />
                 </div>
             </div>
+
+            <AppointmentsToClose consultations={consultations} />
 
             <RemindersPanel onNavigate={setCurrentView} />
 

@@ -6,6 +6,7 @@ import { googleCalendar, formatSyncStats, formatSyncErrors } from '../services/g
 import { notifySuggestions } from '../hooks/useBackgroundJobs';
 import { useT, useLocale, plural } from '../i18n';
 import { ConsultationModal } from './ConsultationModal';
+import { useOpenFocused } from '../hooks/useOpenFocused';
 import { useNow } from '../hooks/useNow';
 
 // ── Helpers ────────────────────────────────────────────────────────────────
@@ -758,6 +759,9 @@ export const CalendarView = () => {
     setModalDefaults(null);
     setShowModal(true);
   };
+
+  // Chosen in Ctrl+K: its week behind, the appointment open
+  useOpenFocused(allConsultations, c => { setCursor(new Date(`${c.fecha}T00:00:00`)); openEdit(c); });
 
   return (
     <div className="flex flex-col gap-4 animate-fadeIn h-full">

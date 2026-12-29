@@ -32,4 +32,16 @@ describe('countPendingReminders', () => {
     expect(full).toBeGreaterThan(0);
     expect(countPendingReminders({ config, consultations, clients }, NOW)).toBe(full);
   });
+
+  it('counts automatic emails held because their calendar is not up to date', () => {
+    const auto = {
+      ...config, reviewRequests: { enabled: false }, smtp: { host: 'smtp.example.com' },
+      reminders: { email: { enabled: true, auto: true, leadHours: 24 }, whatsapp: { enabled: false } },
+    };
+    const list = [{ id: 'g1', clienteId: 'k1', fecha: day(1), hora: '09:30', duracion: 45, estado: 'programada', googleEventId: 'e1', sourceCalendarId: 'own' }];
+    const state = { config: auto, consultations: list, clients };
+    expect(countPendingReminders({ ...state, staleCalendars: [] }, NOW)).toBe(0);
+    expect(countPendingReminders({ ...state, staleCalendars: ['clinic'] }, NOW)).toBe(0);
+    expect(countPendingReminders({ ...state, staleCalendars: ['own'] }, NOW)).toBe(1);
+  });
 });

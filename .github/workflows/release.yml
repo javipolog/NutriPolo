@@ -10,6 +10,7 @@ jobs:
     runs-on: windows-latest
     permissions:
       contents: write
+      actions: read # to download the food catalog
     steps:
       - uses: actions/checkout@v4
 
@@ -20,9 +21,12 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
 
+      # A tag can only read the caches of main: the one the CI saves there
       - uses: swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
+          shared-key: windows
+          save-if: false
 
       - run: npm ci
 
@@ -36,18 +40,29 @@ jobs:
           npm run build
           cd src-tauri && cargo test
 
-      # Catàleg de Mercadona (fora de git): es genera aquí perquè l'instal·lador el porti.
-      # Si en surten menys de 250 aliments, la release s'atura en lloc de publicar-se sense.
-      - name: Import Mercadona food catalog
+      # Catàleg d'aliments (fora de git): l'últim que ha generat catalog.yml.
+      # Si no n'hi ha cap o no està complet, es genera aquí (uns 25 minuts).
+      - name: Food catalog
         shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          node scripts/catalog/import-mercadona.mjs
-          node -e "
-            const n = require('./public/catalog/foods.json').alimentos.length;
-            const imgs = require('fs').readdirSync('public/catalog/images').length;
-            console.log('Catalog:', n, 'foods,', imgs, 'images');
-            if (n < 250 || imgs < 250) { console.error('Mercadona catalog incomplete'); process.exit(1); }
-          "
+          # Only runs of this repository: a pull request from the `main` of a
+          # fork also shows up as branch main, with whatever it built
+          run=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/catalog.yml/runs?branch=main&status=success&per_page=50" \
+            --jq '[.workflow_runs[] | select(.head_repository.full_name == env.GITHUB_REPOSITORY and (.event == "push" or .event == "schedule" or .event == "workflow_dispatch"))][0].id // empty') || run=""
+          if [ -n "$run" ] && gh run download "$run" --name food-catalog --dir public/catalog && node scripts/catalog/check.mjs; then
+            echo "Catalog from run $run"
+          else
+            rm -rf public/catalog
+            node scripts/catalog/import-mercadona.mjs
+            node scripts/catalog/check.mjs
+          fi
+
+      - name: Release notes
+        id: notes
+        shell: bash
+        run: node scripts/release-notes.mjs --output
 
       - uses: tauri-apps/tauri-action@v0
         env:
@@ -57,6 +72,6 @@ jobs:
         with:
           tagName: v__VERSION__
           releaseName: 'NutriPolo v__VERSION__'
-          releaseBody: 'Descarga el instalador MSI para actualizar.'
+          releaseBody: ${{ steps.notes.outputs.notes }}
           releaseDraft: false
           prerelease: false

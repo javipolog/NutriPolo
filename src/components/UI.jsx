@@ -1,6 +1,8 @@
 import React, { useEffect, useState, useCallback, useId, useMemo, useRef, createContext, useContext } from 'react';
-import { X, TrendingUp, TrendingDown, CheckCircle, AlertCircle, AlertTriangle, Info, RefreshCw, Search } from 'lucide-react';
+import { X, TrendingUp, TrendingDown, CheckCircle, AlertCircle, AlertTriangle, Info, RefreshCw, Search, Filter } from 'lucide-react';
+import { createPortal } from 'react-dom';
 import { useT } from '../i18n';
+import { foldText } from '../services/search';
 
 // ============================================
 // TOAST NOTIFICATION SYSTEM
@@ -52,7 +54,8 @@ export const ToastProvider = ({ children }) => {
 const ToastContainer = ({ toasts, onRemove }) => {
   if (toasts.length === 0) return null;
   return (
-    <div className="fixed bottom-4 right-4 z-50 flex flex-col gap-2">
+    // Above the dialogs (z-50, at the end of <body>), below the lock screen
+    <div className="fixed bottom-4 right-4 z-[70] flex flex-col gap-2">
       {toasts.map(toast => (
         <Toast key={toast.id} {...toast} onClose={() => onRemove(toast.id)} />
       ))}
@@ -172,6 +175,10 @@ const ErrorFallback = ({ error, onRetry }) => {
 const FOCUSABLE = 'a[href], button:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
 const dialogStack = [];
 
+// Dialogs are mounted on <body>: inside a view they took the margin of its
+// `space-y-*` and sat 20 px too low, with the page showing above them.
+export const DialogPortal = ({ children }) => createPortal(children, document.body);
+
 // True while any modal, confirm or full-screen editor is open: the global
 // shortcuts (Ctrl+1…7, Ctrl+K, Ctrl+Z) must not act behind it.
 export const hasOpenDialog = () => dialogStack.length > 0;
@@ -261,6 +268,7 @@ export const ConfirmModal = ({
   const handleConfirm = () => { onConfirm(); onClose(); };
 
   return (
+    <DialogPortal>
     <div
       className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/40 backdrop-blur-sm animate-fadeIn"
       onClick={onClose}
@@ -285,6 +293,7 @@ export const ConfirmModal = ({
         </div>
       </div>
     </div>
+    </DialogPortal>
   );
 };
 
@@ -546,7 +555,7 @@ export const Modal = ({ open, onClose, title, children, footer, size = 'md', gua
   const markEdited = guardChanges ? () => { editedRef.current = true; setUnsavedWork(unsavedToken, true); } : undefined;
 
   return (
-    <>
+    <DialogPortal>
     <div
       className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/40 backdrop-blur-sm animate-fadeIn"
       // Only a click that starts and ends on the backdrop closes: releasing a
@@ -585,7 +594,7 @@ export const Modal = ({ open, onClose, title, children, footer, size = 'md', gua
       confirmText={t.discard_changes_confirm}
       danger
     />
-    </>
+    </DialogPortal>
   );
 };
 
@@ -683,13 +692,34 @@ export const SegmentedControl = ({ options, value, onChange, ariaLabel, classNam
   </div>
 );
 
+// Over a list opened with only some of its elements (an alert in Inicio)
+export const ListFocusBar = ({ text, onClear }) => {
+  const t = useT();
+  return (
+    <div className="flex items-center gap-3 px-3 py-2 bg-wellness-50 border border-wellness-200 rounded-soft text-sm text-wellness-700">
+      <Filter size={14} className="shrink-0" aria-hidden="true" />
+      <span className="flex-1">{text}</span>
+      <Button size="sm" variant="ghost" onClick={onClear}>{t.list_show_all}</Button>
+    </div>
+  );
+};
+
+// Under a list cut by useShowMore
+export const ShowMore = ({ remaining, onClick }) => {
+  const t = useT();
+  if (!remaining) return null;
+  return (
+    <div className="flex justify-center pt-1">
+      <Button variant="secondary" onClick={onClick}>{t.list_show_more.replace('{n}', remaining)}</Button>
+    </div>
+  );
+};
+
 // ============================================
 // COMBOBOX
 // Searchable single choice for long lists (clients).
 // options: [{ value, label, hint? }] — matches label and hint, ignoring accents.
 // ============================================
-const normalize = s => (s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
-
 export const Combobox = ({ options, value, onChange, placeholder, emptyText, error, id, autoFocus }) => {
   const generated = useId();
   const inputId = id || generated;
@@ -701,9 +731,9 @@ export const Combobox = ({ options, value, onChange, placeholder, emptyText, err
   const listRef = useRef(null);
 
   const matches = useMemo(() => {
-    const q = normalize(query.trim());
+    const q = foldText(query);
     if (!q) return options;
-    return options.filter(o => normalize(o.label).includes(q) || normalize(o.hint).includes(q));
+    return options.filter(o => foldText(o.label).includes(q) || foldText(o.hint).includes(q));
   }, [options, query]);
 
   useEffect(() => { setHighlight(0); }, [query]);
