@@ -194,6 +194,11 @@ describe('pickSuggestion', () => {
     expect(pickSuggestion([a, b, none], { contactPhone: '' })).toBe(none);
   });
 
+  it('never joins an invitation from someone else to the calendar\'s own', () => {
+    expect(pickSuggestion([none], { ...a, external: true })).toBeUndefined();
+    expect(pickSuggestion([{ ...none, external: true }], a)).toBeUndefined();
+  });
+
   it('does not mix a doubtful match with the others', () => {
     expect(pickSuggestion([none], { ...a, contactMismatch: true })).toBeUndefined();
   });

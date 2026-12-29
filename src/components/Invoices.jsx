@@ -1,12 +1,15 @@
 import React, { useState, useMemo } from 'react';
 import { Plus, Trash2, Edit2, Receipt, Search, FileDown, Mail, FileSpreadsheet } from 'lucide-react';
-import { Button, EmptyState, StatusBadge, useToast, useConfirm } from './UI';
-import useStore, { formatCurrency, formatDate, canDeleteInvoice, errMsg } from '../stores/store';
+import { Button, EmptyState, SegmentedControl, StatusBadge, useToast, useConfirm } from './UI';
+import useStore, { formatCurrency, formatDate, canDeleteInvoice, errMsg, filterVisibleConsultations } from '../stores/store';
 import { useT, plural } from '../i18n';
 import { InvoiceModal, downloadInvoicePdf } from './InvoiceModal';
 import { SendEmailModal } from './SendEmailModal';
+import { UnbilledConsultations } from './UnbilledConsultations';
+import { useOpenFocused } from '../hooks/useOpenFocused';
+import { matchesText } from '../services/search';
 import {
-  isIssued, isCorrective, invoiceClientName, issuedInPeriod, periodTotals, incomeBookCsv, quarterOf, countsInTotals, invoiceStatus, outstanding,
+  isIssued, isCorrective, invoiceClientName, issuedInPeriod, periodTotals, incomeBookCsv, quarterOf, countsInTotals, invoiceStatus, outstanding, unbilledByClient,
 } from '../services/invoicing';
 import { save } from '@tauri-apps/api/dialog';
 import { writeTextFile } from '@tauri-apps/api/fs';
@@ -29,6 +32,19 @@ export const Invoices = () => {
   const [filterQuarter, setFilterQuarter] = useState(0);
   const [filterEstado, setFilterEstado] = useState('all');
 
+  // Completed consultations still to bill (tab, and the alert in Inicio)
+  const allConsultations = useStore(s => s.consultations);
+  const googleConfig = useStore(s => s.config?.googleCalendar);
+  const showUnbilled = useStore(s => s.viewFocus?.list === 'unbilled');
+  const openView = useStore(s => s.openView);
+  const clearViewFocus = useStore(s => s.clearViewFocus);
+  const unbilled = useMemo(
+    () => unbilledByClient(filterVisibleConsultations(allConsultations, googleConfig), invoices),
+    [allConsultations, googleConfig, invoices]
+  );
+  const unbilledCount = unbilled.reduce((n, g) => n + g.consultations.length, 0);
+  useOpenFocused(invoices, inv => { setEditInvoice(inv); setShowModal(true); });
+
   const years = useMemo(() => {
     const ys = new Set(invoices.map(i => i.fecha?.slice(0, 4)).filter(Boolean));
     ys.add(String(new Date().getFullYear()));
@@ -36,16 +52,12 @@ export const Invoices = () => {
   }, [invoices]);
 
   const filtered = useMemo(() => {
-    const q = search.toLowerCase();
+    const matches = matchesText(search);
     return invoices.filter(inv => {
       if (filterYear !== 'all' && inv.fecha?.slice(0, 4) !== filterYear) return false;
       if (filterYear !== 'all' && filterQuarter && quarterOf(inv.fecha) !== filterQuarter) return false;
       if (filterEstado !== 'all' && invoiceStatus(inv) !== filterEstado) return false;
-      if (q) {
-        const name = invoiceClientName(inv, clients).toLowerCase();
-        if (!inv.numero?.toLowerCase().includes(q) && !name.includes(q) && !inv.concepto?.toLowerCase().includes(q)) return false;
-      }
-      return true;
+      return matches(inv.numero, invoiceClientName(inv, clients), inv.concepto, ...(inv.items || []).map(i => i.descripcion));
     }).sort((a, b) => {
       // Drafts first, then by number (newest first)
       if (isIssued(a) !== isIssued(b)) return isIssued(a) ? 1 : -1;
@@ -126,6 +138,18 @@ export const Invoices = () => {
         </div>
       </div>
 
+      <SegmentedControl
+        ariaLabel={t.invoices_title}
+        value={showUnbilled ? 'unbilled' : 'invoices'}
+        onChange={v => (v === 'unbilled' ? openView('invoices', { list: 'unbilled' }) : clearViewFocus())}
+        options={[
+          { value: 'invoices', label: t.invoices_title },
+          { value: 'unbilled', label: `${t.unbilled_tab} (${unbilledCount})` },
+        ]}
+      />
+
+      {showUnbilled ? <UnbilledConsultations groups={unbilled} /> : (
+      <>
       {/* Filters */}
       <div className="flex flex-wrap gap-2">
         <div className="relative flex-1 min-w-48">
@@ -267,6 +291,8 @@ export const Invoices = () => {
             </tbody>
           </table>
         </div>
+      )}
+      </>
       )}
 
       {showModal && (

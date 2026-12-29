@@ -5,8 +5,9 @@ import {
   Apple, Cookie, Scale, CalendarDays, ShoppingBasket, Settings2, BookOpen, Mail, Dumbbell, Trophy, Zap, GripVertical,
 } from 'lucide-react';
 import { SendEmailModal } from '../SendEmailModal';
+import { usePlanDelivery } from '../../hooks/usePlanDelivery';
 import { invoke } from '@tauri-apps/api/tauri';
-import { Button, SegmentedControl, Combobox, useToast, useConfirm, useDialogA11y, setUnsavedWork } from '../UI';
+import { Button, SegmentedControl, Combobox, DialogPortal, useToast, useConfirm, useDialogA11y, setUnsavedWork } from '../UI';
 import useStore, { todayISO, generateId, errMsg } from '../../stores/store';
 import { useT } from '../../i18n';
 import {
@@ -872,14 +873,17 @@ export const PlanificacionEditor = ({ plan, defaultClientId, basePlan, onClose }
   const update = (fn) => { setState(s => ({ ...s, form: fn(s.form) })); setDirty(true); };
   const patch = (k, v) => update(f => ({ ...f, [k]: v }));
 
+  // Torna l'id de la planificació desada
   const save = () => {
-    if (!form?.clienteId) return;
+    if (!form?.clienteId) return null;
     const data = { ...form, nombre: form.nombre?.trim() || `Planificación ${form.numero || ''}`.trim() };
-    if (savedId) {
-      updateNutritionPlan(savedId, data);
+    let id = savedId;
+    if (id) {
+      updateNutritionPlan(id, data);
       toast.success(t.pf_saved);
     } else {
-      setSavedId(addNutritionPlan(data).id);
+      id = addNutritionPlan(data).id;
+      setSavedId(id);
       toast.success(t.pf_created);
     }
     // Els plats escrits o retocats a mà queden a "Mis recetas"; els que no
@@ -887,7 +891,15 @@ export const PlanificacionEditor = ({ plan, defaultClientId, basePlan, onClose }
     rememberRecipes(collectOwnRecipes(data, webRecipes).filter(r => !baselineRef.current.has(JSON.stringify(r))));
     addToBaseline(data);
     setDirty(false);
+    return id;
   };
+
+  // L'estat també canvia fora del formulari: en enviar-la (o en desfer-ho)
+  const { offer, onEmailed } = usePlanDelivery();
+  const storedEstado = plans.find(p => p.id === savedId)?.estado;
+  useEffect(() => {
+    if (storedEstado) setState(s => (s.form && s.form.estado !== storedEstado ? { ...s, form: { ...s.form, estado: storedEstado } } : s));
+  }, [storedEstado]);
 
   const close = async () => {
     if (dirty && form && !(await confirm({ message: t.pf_discard_confirm, danger: true, confirmText: t.discard_changes_confirm }))) return;
@@ -946,7 +958,8 @@ export const PlanificacionEditor = ({ plan, defaultClientId, basePlan, onClose }
       if (!filePath) return;
       await writeBinaryFile(filePath, bytes);
       invoke('open_file', { path: filePath }).catch(() => {});
-      toast.success(t.pdf_saved);
+      if (savedId) offer(savedId, t.pdf_saved);
+      else toast.success(t.pdf_saved);
     } catch (e) {
       toast.error(t.pdf_error.replace('{error}', errMsg(e)));
     }
@@ -1032,6 +1045,7 @@ export const PlanificacionEditor = ({ plan, defaultClientId, basePlan, onClose }
     .map(c => ({ value: c.id, label: c.nombre, hint: c.email || c.telefono || '' })), [clients]);
 
   return (
+    <DialogPortal>
     <div
       ref={dialogRef}
       role="dialog"
@@ -1192,9 +1206,18 @@ export const PlanificacionEditor = ({ plan, defaultClientId, basePlan, onClose }
       )}
       {ConfirmDialog}
       {emailing && (
-        <SendEmailModal mode="plan" client={client} plan={form} pdfBytes={emailing} onClose={() => setEmailing(null)} />
+        <SendEmailModal
+          mode="plan"
+          client={client}
+          plan={form}
+          pdfBytes={emailing}
+          // El que s'ha enviat queda desat, i un esborrany passa a actiu
+          onSent={how => onEmailed(dirty || !savedId ? save() : savedId, how)}
+          onClose={() => setEmailing(null)}
+        />
       )}
     </div>
+    </DialogPortal>
   );
 };
 

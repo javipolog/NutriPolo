@@ -221,6 +221,23 @@ export function billedConsultationIds(invoices = []) {
     .flatMap(inv => (inv.items || []).map(item => item.consultationId).filter(Boolean)));
 }
 
+/**
+ * Completed consultations not on any invoice, by client, the client with the
+ * most recent one first: [{ clienteId, consultations }] (newest first in each).
+ */
+export function unbilledByClient(consultations = [], invoices = []) {
+  const billed = billedConsultationIds(invoices);
+  const groups = new Map();
+  const pending = consultations
+    .filter(c => c.estado === 'completada' && c.clienteId && !billed.has(c.id))
+    .sort((a, b) => (b.fecha || '').localeCompare(a.fecha || ''));
+  for (const c of pending) {
+    if (!groups.has(c.clienteId)) groups.set(c.clienteId, []);
+    groups.get(c.clienteId).push(c);
+  }
+  return [...groups].map(([clienteId, list]) => ({ clienteId, consultations: list }));
+}
+
 // ---- income book -----------------------------------------------------------------
 
 export const quarterOf = (fecha) => (fecha ? Math.floor((parseInt(fecha.slice(5, 7), 10) - 1) / 3) + 1 : 0);

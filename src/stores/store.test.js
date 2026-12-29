@@ -739,3 +739,35 @@ describe('agenda and clients without losing what happened', () => {
     expect(JSON.parse(files['backup-safety-info']).reason).toBe('update');
   });
 });
+
+describe('daily work', () => {
+  const S = () => useStore.getState();
+
+  it('closes appointments without marking them for Google', () => {
+    useStore.setState({ consultations: [
+      { id: 'a', estado: 'programada', localUpdatedAt: 'x' }, { id: 'b', estado: 'programada', localUpdatedAt: 'x' },
+    ] });
+    S().setConsultationsEstado(['a'], 'completada');
+    expect(S().consultations).toEqual([
+      { id: 'a', estado: 'completada', localUpdatedAt: 'x' }, { id: 'b', estado: 'programada', localUpdatedAt: 'x' },
+    ]);
+  });
+
+  it('a delivered plan is activated, and undoing it restores both', () => {
+    const plans = [{ id: 'old', clienteId: 'c', estado: 'activo' }, { id: 'new', clienteId: 'c', estado: 'borrador' }];
+    useStore.setState({ nutritionPlans: plans });
+    const before = S().markPlanDelivered('new');
+    expect(S().nutritionPlans.map(p => p.estado)).toEqual(['completado', 'activo']);
+    expect(S().markPlanDelivered('new')).toBeNull();
+    S().setPlansEstado(before);
+    expect(S().nutritionPlans).toEqual(plans);
+  });
+
+  it('an alert opens the whole list, and any navigation drops the focus', () => {
+    useStore.setState({ selectedClientId: 'c', clientSearch: 'ana', clientFilters: { estado: 'inactivo', objetivo: 'all' } });
+    S().openView('clients', { list: 'followups' });
+    expect(S()).toMatchObject({ currentView: 'clients', viewFocus: { list: 'followups' }, selectedClientId: null, clientSearch: '', clientFilters: { estado: 'all' } });
+    S().setCurrentView('clients');
+    expect(S().viewFocus).toBeNull();
+  });
+});

@@ -335,9 +335,13 @@ export const contactsDiffer = (a, b) => contactsClash(suggestionContacts(a), sug
  * The open suggestion a new one with the same name belongs to, or undefined
  * for a new patient. The same contact settles it; an event without contact
  * only joins when there is a single possible one.
+ * An invitation from someone else (`external`) never joins a suggestion of
+ * the calendar's own events: anyone can send one with a patient's name, and its
+ * contact would end up in that patient's record.
  */
 export function pickSuggestion(sameName, incoming) {
-  const fits = sameName.filter(sg => !!sg.contactMismatch === !!incoming.contactMismatch && !contactsDiffer(sg, incoming));
+  const fits = sameName.filter(sg => !!sg.contactMismatch === !!incoming.contactMismatch
+    && !!sg.external === !!incoming.external && !contactsDiffer(sg, incoming));
   const shared = fits.find(sg => (incoming.contactEmail && sg.contactEmail === incoming.contactEmail)
     || (incoming.contactPhone && sg.contactPhone === incoming.contactPhone));
   if (shared || fits.length === 1) return shared || fits[0];

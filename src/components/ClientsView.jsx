@@ -1,10 +1,10 @@
 import React, { useState, useMemo } from 'react';
 import { clientMatcher } from '../services/search';
 import { Users, Plus, Edit2, Trash2, Search, MessageCircle, ChevronRight, Phone } from 'lucide-react';
-import { Button, Input, EmptyState, useToast, useConfirm } from './UI';
+import { Button, Input, EmptyState, ListFocusBar, useToast, useConfirm } from './UI';
 import useStore, { formatDate, lastVisitByClient } from '../stores/store';
 import { openWhatsAppChat } from '../services/reminderService';
-import { useT } from '../i18n';
+import { useT, plural } from '../i18n';
 import { GOALS, optionLabel } from '../clientOptions';
 import { ClientModal } from './ClientModal';
 import { ClientDetailView } from './ClientDetailView';
@@ -35,15 +35,24 @@ export const ClientsView = () => {
   const [showModal, setShowModal] = useState(false);
   const [editClient, setEditClient] = useState(null);
 
+  // Opened from the "sin seguimiento" alert: only those
+  const followUpsOnly = useStore(s => s.viewFocus?.list === 'followups');
+  const clearViewFocus = useStore(s => s.clearViewFocus);
+  const followUps = useMemo(
+    () => (followUpsOnly ? new Set(useStore.getState().getPendingFollowUps(30).map(c => c.id)) : null),
+    [followUpsOnly, clients, consultations, measurements]
+  );
+
   const filtered = useMemo(() => {
     const matches = clientMatcher(clientSearch);
     return clients.filter(c => {
+      if (followUps && !followUps.has(c.id)) return false;
       if (!matches(c)) return false;
       if (clientFilters.estado !== 'all' && c.estado !== clientFilters.estado) return false;
       if (clientFilters.objetivo !== 'all' && !(c.objetivos || []).includes(clientFilters.objetivo)) return false;
       return true;
     });
-  }, [clients, clientSearch, clientFilters]);
+  }, [clients, clientSearch, clientFilters, followUps]);
 
   // If a client is selected, show detail view
   if (selectedClientId) {
@@ -118,8 +127,10 @@ export const ClientsView = () => {
         </select>
       </div>
 
+      {followUpsOnly && <ListFocusBar text={t.pending_followups_desc} onClear={clearViewFocus} />}
+
       {/* Results count */}
-      <p className="text-xs text-sage-500">{filtered.length} cliente{filtered.length !== 1 ? 's' : ''}</p>
+      <p className="text-xs text-sage-500">{plural(t, 'clients_count', filtered.length)}</p>
 
       {/* Client list */}
       {filtered.length === 0 ? (

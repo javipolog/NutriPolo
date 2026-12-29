@@ -7,6 +7,7 @@ import { useT, useLocale } from '../i18n';
 import { GOALS, DIET_RESTRICTIONS, ACTIVITY_LEVELS, optionLabel } from '../clientOptions';
 import { ClientModal } from './ClientModal';
 import { ConsultationModal } from './ConsultationModal';
+import { PLAN_STATUS_LABEL } from '../services/planStatus';
 import { InvoiceModal } from './InvoiceModal';
 import { invoiceStatus } from '../services/invoicing';
 import { PlanEditorModal } from './NutritionPlanEditor';
@@ -342,7 +343,7 @@ export const ClientDetailView = ({ clientId, onBack }) => {
                         p.estado === 'activo' ? 'bg-success-light text-success' :
                         p.estado === 'borrador' ? 'bg-warning-light text-warning' :
                         'bg-sage-100 text-sage-500'
-                      }`}>{p.estado}</span>
+                      }`}>{t[PLAN_STATUS_LABEL[p.estado]] || p.estado}</span>
                     </div>
                   </button>
                 ))

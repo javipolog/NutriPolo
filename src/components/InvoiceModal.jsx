@@ -44,7 +44,7 @@ export const InvoiceModal = (props) => {
   return <InvoiceForm key={current?.id || 'new'} {...props} invoice={current} onSwitch={setCurrent} />;
 };
 
-const InvoiceForm = ({ invoice, defaultClientId, onClose, onSwitch }) => {
+const InvoiceForm = ({ invoice, defaultClientId, defaultConsultations = [], onClose, onSwitch }) => {
   const clients = useStore(s => s.clients);
   // Whom an invoice of a deleted client went to (a corrective draft: its original's)
   const recipientName = useStore(s => (invoice?.destinatario
@@ -65,6 +65,18 @@ const InvoiceForm = ({ invoice, defaultClientId, onClose, onSwitch }) => {
   const locked = issued;
   const defaultIva = config?.tipoIva ?? 0;
 
+  const consultationItem = (consultation) => {
+    const svc = services.find(s => s.activo && s.nombre.toLowerCase() === consultation.tipo?.toLowerCase());
+    return {
+      id: generateId(),
+      descripcion: `${consultation.tipo || t.consultation_default} — ${formatDate(consultation.fecha)}`,
+      cantidad: 1,
+      precioUnitario: svc ? svc.precio.toString() : '',
+      servicioId: svc ? svc.id : null,
+      consultationId: consultation.id,
+    };
+  };
+
   const [form, setForm] = useState(() => ({
     clienteId: invoice?.clienteId || defaultClientId || '',
     fecha: invoice?.fecha || todayISO(),
@@ -78,7 +90,7 @@ const InvoiceForm = ({ invoice, defaultClientId, onClose, onSwitch }) => {
     irpfPct: invoice?.irpfPct ?? 0,
     items: invoice?.items?.length
       ? invoice.items.map(item => ({ ...item, precioUnitario: item.precioUnitario?.toString() ?? '' }))
-      : [],
+      : invoice ? [] : [...defaultConsultations].reverse().map(consultationItem),   // oldest first
   }));
 
   const [errors, setErrors] = useState({});
@@ -107,20 +119,7 @@ const InvoiceForm = ({ invoice, defaultClientId, onClose, onSwitch }) => {
       items: [...f.items, { id: generateId(), descripcion: svc.nombre, cantidad: 1, precioUnitario: svc.precio.toString(), servicioId: svc.id, consultationId: null }],
     }));
   };
-  const addConsultationItem = (consultation) => {
-    const svc = services.find(s => s.activo && s.nombre.toLowerCase() === consultation.tipo?.toLowerCase());
-    setForm(f => ({
-      ...f,
-      items: [...f.items, {
-        id: generateId(),
-        descripcion: `${consultation.tipo || t.consultation_default} — ${formatDate(consultation.fecha)}`,
-        cantidad: 1,
-        precioUnitario: svc ? svc.precio.toString() : '',
-        servicioId: svc ? svc.id : null,
-        consultationId: consultation.id,
-      }],
-    }));
-  };
+  const addConsultationItem = (consultation) => setForm(f => ({ ...f, items: [...f.items, consultationItem(consultation)] }));
   const removeItem = (id) => setForm(f => ({ ...f, items: f.items.filter(item => item.id !== id) }));
 
   // Another client: lines for the previous client's consultations go

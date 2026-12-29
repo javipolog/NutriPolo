@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
   nextInvoiceNumber, issueProblems, issueFields, invoiceParties, correctiveDraft, cancelsInFull,
-  billedConsultationIds, collectedInvoices, outstanding, invoiceStatus, issuedInPeriod, periodTotals, incomeBookCsv, isValidIban, formatIban, quarterOf,
+  billedConsultationIds, unbilledByClient, collectedInvoices, outstanding, invoiceStatus, issuedInPeriod, periodTotals, incomeBookCsv, isValidIban, formatIban, quarterOf,
 } from './invoicing';
 
 const config = { nombre: 'Nutricionista Ejemplo', nif: '00000000T', direccion: 'C/ Mayor 1', iban: 'ES91 2100 0418 4502 0005 1332' };
@@ -165,5 +165,16 @@ describe('IBAN', () => {
     expect(isValidIban('ES92 2100 0418 4502 0005 1332')).toBe(false);
     expect(isValidIban('1234')).toBe(false);
     expect(formatIban('es9121000418450200051332')).toBe('ES91 2100 0418 4502 0005 1332');
+  });
+});
+
+describe('unbilledByClient', () => {
+  it('groups what is left to bill, newest client first', () => {
+    const done = (id, clienteId, fecha, estado = 'completada') => ({ id, clienteId, fecha, estado });
+    const groups = unbilledByClient([
+      done('a1', 'a', '2026-10-01'), done('b1', 'b', '2026-10-05'), done('a2', 'a', '2026-10-09'),
+      done('billed', 'b', '2026-10-08'), done('planned', 'b', '2026-10-30', 'programada'), done('nobody', null, '2026-10-02'),
+    ], [{ estado: 'pendiente', items: [{ consultationId: 'billed' }] }]);
+    expect(groups.map(g => [g.clienteId, g.consultations.map(c => c.id)])).toEqual([['a', ['a2', 'a1']], ['b', ['b1']]]);
   });
 });

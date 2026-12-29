@@ -974,12 +974,13 @@ export const googleCalendar = {
    * A name the user dismissed for this calendar → 'dismissed', no suggestion.
    */
   _resolvePatient(ev, ctx, timing) {
+    // Google adds invitations from anyone to the calendar: only events the
+    // calendar itself organizes may link a patient on their own.
+    const trusted = !!ev.organizer_self || (!!ev.organizer && normalizeEmail(ev.organizer) === normalizeEmail(ctx.calId));
     const m = matchPatient({
       summary: ev.summary, description: ev.description, attendees: ev.attendees,
       allDay: !!ev.start_datetime && !ev.start_datetime.includes('T'),
-      // Google adds invitations from anyone to the calendar: only events the
-      // calendar itself organizes may link a patient on their own.
-      trusted: !!ev.organizer_self || (!!ev.organizer && normalizeEmail(ev.organizer) === normalizeEmail(ctx.calId)),
+      trusted,
     }, ctx.index, ctx.opts);
     if (m.result === 'noise') return null;
 
@@ -1000,6 +1001,7 @@ export const googleCalendar = {
       contactEmail: m.contact.email,
       contactPhone: m.contact.phone,
       contactMismatch: !!m.contactMismatch,
+      external: !trusted,
       firstSeenFecha: timing?.fecha || null,
       firstSeenHora: timing?.hora || null,
       candidates,

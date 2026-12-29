@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
 import { invoke } from '@tauri-apps/api/tauri';
+import { deliverPlan } from '../services/planStatus.js';
 import { extractPatientName, normalize as fuzzyNormalize, findBestMatches, pickSuggestion } from '../services/fuzzyMatcher.js';
 import { DEFAULT_REMINDER_CONFIG, reminderSlot } from '../services/reminderService.js';
 import { backupCounts, looksShrunk } from '../services/backupPolicy.js';
@@ -2076,6 +2077,13 @@ const useStore = create(
         set(s => ({ consultations: s.consultations.filter(c => !drop.has(c.id)) }));
       },
 
+      // Close past appointments ("completada" / "no_show"), or reopen them.
+      // Google has no such status, so localUpdatedAt stays: nothing to push.
+      setConsultationsEstado: (ids, estado) => {
+        const which = new Set(ids);
+        set(s => ({ consultations: s.consultations.map(c => (which.has(c.id) ? { ...c, estado } : c)) }));
+      },
+
       getTodayConsultations: () => {
         const today = todayISO();
         const { consultations, config } = get();
@@ -2122,6 +2130,19 @@ const useStore = create(
       },
       updateNutritionPlan: (id, data) => set(s => ({
         nutritionPlans: s.nutritionPlans.map(p => p.id === id ? { ...p, ...data } : p),
+      })),
+      // The patient got the plan (see deliverPlan). Returns the statuses it had
+      // before, for setPlansEstado to undo it, or null if nothing changed.
+      markPlanDelivered: (id) => {
+        const plans = get().nutritionPlans;
+        const changes = deliverPlan(plans, id);
+        if (!changes) return null;
+        const before = Object.fromEntries(plans.filter(p => changes[p.id]).map(p => [p.id, p.estado || 'borrador']));
+        get().setPlansEstado(changes);
+        return before;
+      },
+      setPlansEstado: (changes) => set(s => ({
+        nutritionPlans: s.nutritionPlans.map(p => (changes[p.id] ? { ...p, estado: changes[p.id] } : p)),
       })),
       deleteNutritionPlan: (id) => {
         const item = get().nutritionPlans.find(p => p.id === id);
@@ -2338,8 +2359,21 @@ const useStore = create(
       staleCalendars: [],
       settingsFocus: null,   // id of the Settings section to scroll to on opening it (not saved)
 
-      setCurrentView: (view) => set({ currentView: view }),
-      openSettingsAt: (sectionId) => set({ currentView: 'settings', settingsFocus: sectionId }),
+      // What a view was opened for (not saved): `{ list }` shows only those
+      // ('followups' | 'expiring' | 'unbilled'), `{ open: id }` opens that
+      // element (useOpenFocused). Any other navigation clears it.
+      viewFocus: null,
+
+      setCurrentView: (view) => set({ currentView: view, viewFocus: null }),
+      openView: (view, focus) => set({
+        currentView: view,
+        viewFocus: focus,
+        ...(view === 'plans' ? { plansSection: 'plans' } : {}),
+        // The list is shown whole: no open record nor filters left from before
+        ...(view === 'clients' ? { selectedClientId: null, clientSearch: '', clientFilters: { estado: 'all', objetivo: 'all' } } : {}),
+      }),
+      clearViewFocus: () => set({ viewFocus: null }),
+      openSettingsAt: (sectionId) => set({ currentView: 'settings', settingsFocus: sectionId, viewFocus: null }),
       setPlansSection: (section) => set({ plansSection: section }),
       setSidebarCollapsed: (v) => set({ sidebarCollapsed: v }),
       setAppTheme: (theme) => set({ appTheme: theme }),

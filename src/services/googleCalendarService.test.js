@@ -595,6 +595,18 @@ describe('patient matching', () => {
     expect(open().map(sg => sg.status)).toEqual(['pending-confirm', 'pending-confirm']);
   });
 
+  it('an outside invitation does not give its contact to a known suggestion', async () => {
+    remote('o1', 'Nuria Campos');
+    await sync();
+    remote('o2', 'Nuria Campos', { organizer: 'someone@example.net', organizer_self: false, description: 'Tel 699 99 99 99', attendees: ['someone@example.net'] });
+    await sync();
+    const own = open().find(sg => sg.consultationIds.includes(byEvent('o1').id));
+    const outside = open().find(sg => sg.consultationIds.includes(byEvent('o2').id));
+    expect(outside.id).not.toBe(own.id);
+    expect(own.contactPhone || own.contactEmail).toBeFalsy();
+    expect(outside.external).toBe(true);
+  });
+
   it('assigns a unique exact name', async () => {
     remote('e1', 'Consulta - Marcos Prieto');
     await sync();

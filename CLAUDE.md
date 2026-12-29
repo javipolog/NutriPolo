@@ -54,6 +54,8 @@ nutripolo-app/
 │   │   ├── ConsultationModal.jsx     # Modal creacio/edicio consultes + GCal push
 │   │   ├── ConsultationsView.jsx     # Llistat de consultes
 │   │   ├── Dashboard.jsx             # Vista principal amb estadistiques
+│   │   ├── AppointmentsToClose.jsx   # Inici: cites passades per tancar (Completada / No va venir)
+│   │   ├── UnbilledConsultations.jsx # Facturació: consultes sense facturar, per client
 │   │   ├── DriveBackupBanner.jsx     # Avís a l'Inici mentre la còpia a Drive no funciona (reconnectar amb un clic)
 │   │   ├── DocumentMetadataModal.jsx # Modal metadades de documents
 │   │   ├── InvoiceModal.jsx          # Modal creacio/edicio factures
@@ -83,12 +85,17 @@ nutripolo-app/
 │   │   ├── useBackgroundJobs.js      # Auto-sync GCal + enviament automatic de recordatoris
 │   │   ├── useReminderActions.js     # Accions de recordatori (WhatsApp / email) amb registre
 │   │   ├── useWebRecipes.js          # Receptes de la web en memòria cau + sincronització
+│   │   ├── usePlanDelivery.js        # Un pla passa a actiu quan s'envia (o ho ofereix en baixar-lo)
+│   │   ├── useOpenFocused.js         # Obre l'element triat a Ctrl+K en arribar a la vista
 │   │   ├── useKeyboardForm.js        # Navegacio de caselles tipus full de calcul
 │   │   └── useNow.js                 # Rellotge que es refresca
 │   │
 │   ├── services/                     # Serveis de negoci
 │   │   ├── backupPolicy.js           # Regles de les còpies: recomptes, caiguda brusca, fitxers de Drive (pur, amb tests)
 │   │   ├── driveBackupService.js     # Còpia a Google Drive (pujar, llistar, restaurar)
+│   │   ├── dailyWork.js              # Cites per tancar i pròxima cita (pur, amb tests)
+│   │   ├── planStatus.js             # Estat dels plans: vigent, activar en enviar (pur, amb tests)
+│   │   ├── search.js                 # Cerca sense accents: foldText, matchesText, foldRange (pur, amb tests)
 │   │   ├── documentService.js        # Upload/open/delete documents via Tauri
 │   │   ├── emailService.js           # Enviament d'emails via SMTP
 │   │   ├── googleCalendarService.js  # Sync bidireccional amb Google Calendar
@@ -244,6 +251,13 @@ fn cancel_quit()                                      // el JS es queda obert (c
 - Props destructurades
 - Navegacio per vistes via `currentView` al store (sense React Router)
 - i18n via `src/i18n.js` amb suport ES/CA
+- `viewFocus` (store, no es desa): `openView(vista, { list })` obre la llista només amb el que compta un avís d'Inici (`followups`, `expiring`, `unbilled`; `ListFocusBar` per treure el filtre) i `openView(vista, { open: id })` obre l'element (Ctrl+K, `useOpenFocused`). `setCurrentView` el neteja
+- Cerques: sempre amb `matchesText` / `foldText` (sense accents ni majúscules), mai `toLowerCase().includes`
+
+### Dia a dia (Inici i cites)
+- «Citas por cerrar» (`appointmentsToClose`): cites acabades que encara són `programada` i tenen pacient. Es tanquen amb `setConsultationsEstado`, que no toca `localUpdatedAt` (Google no té aquest estat); l'última visita, els seguiments i el que queda per facturar només compten les `completada`
+- «Próxima cita» a la fitxa de la cita crea la cita en desar (`buildNextAppointment`: mateix client, lloc i durada; després d'una primera visita, «Seguimiento»). El camp antic `proximaCita` només es llegeix, per oferir la data que hi havia anotada
+- Estat dels plans: neixen `borrador`; en enviar-los per email passen a `activo` i l'anterior del mateix client i tipus a `completado` (`deliverPlan`, amb Desfer). En baixar el PDF o desar-lo a la fitxa només s'ofereix. «Planes activos» compta els vigents (`isPlanInForce`: actius i sense data de fi passada)
 
 ### Gestio d'Estat
 - **Zustand** amb persistencia automatica al filesystem via Tauri, per parts (vegeu Persistencia de Dades)
@@ -266,7 +280,7 @@ fn cancel_quit()                                      // el JS es queda obert (c
 - Reactivar una cita (`cancelada` → `programada`) marca `restoreRemote` (`reactivatedSyncFields` a `updateConsultation`): el sync restaura l'esdeveniment en lloc de prendre'l per un esborrat; en un calendari on no es pot escriure i ja esborrat a Google, passa a ser local
 - Errors del backend: `"<op> failed (<status>) [<reason>]: <msg>"`; es reintenten xarxa, 5xx, 429 i 403 de rate limit
 - Pacient de cada cita importada (tots els calendaris de consultes, propi i de clíniques): `_resolvePatient` / `_rematch` amb `matchPatient` (`fuzzyMatcher.js`), clients indexats un cop per sync (`clientIndex`). Ordre: correu dels convidats o correu/telèfon de la descripció (telèfons sense espais ni +34) → nom exacte únic → difús. S'assigna sol (`matchStatus: 'exact'`, `matchedBy: 'system'`, `matchedVia`, `matchedAt`, `matchScore`) només per contacte o nom exacte únic i si l'organitzador és el mateix calendari (`organizer_self` o `organizer` = id del calendari): una invitació d'algú altre (Google les afegeix soles) només es proposa (`pending-confirm`); un nom repetit o un contacte compartit → suggeriment `pending`; difús ≥ 0,92 → `pending-confirm` sense `clienteId`; res → suggeriment sense candidats (crear fitxa, prerrellenada amb `displayName`, `contactEmail`, `contactPhone`). Un nom que coincideix però amb un telèfon o correu que contradiu el de la fitxa mai s'assigna ni es confirma amb un clic: queda `pending` amb `contactMismatch`
-- Un suggeriment per pacient i calendari (`normalizedName` i contacte: `pickSuggestion` separa dues persones amb el mateix nom i telèfon o correu diferents), amb `consultationIds`; els noms descartats no tornen, tret que el contacte sigui un altre. Soroll (`NOISE_TITLES`: bloqueig, dinar, personal…, sense títol, "Consulta" sola, tot el dia sense coincidència segura) no genera res
+- Un suggeriment per pacient i calendari (`normalizedName` i contacte: `pickSuggestion` separa dues persones amb el mateix nom i telèfon o correu diferents), amb `consultationIds`; una invitació d'algú altre (`external`) mai s'ajunta amb un suggeriment del calendari ni omple el contacte de la fitxa nova; els noms descartats no tornen, tret que el contacte sigui un altre. Soroll (`NOISE_TITLES`: bloqueig, dinar, personal…, sense títol, "Consulta" sola, tot el dia sense coincidència segura) no genera res
 - No es torna a avaluar mai: cita amb `clienteId`, decisió de l'usuari (`matchedBy: 'user'`, `manual`, `exact`, `dismissed`) ni esdeveniment creat per l'app (`nutripolo_id`). Les importades sense pacient ni suggeriment viu s'omplen al sync següent; si Google canvia el títol, es refà. `eventToConsultation` no porta `clienteId`, així un canvi remot mai esborra un vincle
 - Nom del títol (`extractPatientName`): de les parts al voltant d'un guió amb espai o de dos punts es queda la primera que no és només una etiqueta de tipus (`TYPE_TOKENS`: nutrició, valoració, online, 1a visita…), perquè «Nutrición - X» no agrupi pacients diferents. Un contacte que apunta a una fitxa amb un nom diferent al títol (`nameFits`) només es proposa. `ignoreEmails`: tots els calendaris, el compte de Google (`userEmail`) i `config.email`
 - Ubicació per calendari (`calendars[].locationId`, Ajustos): les cites importades la prenen (`eventToConsultation`) i en triar-la s'omplen les que no en tenen. Una cita `cancelada` aquí en un calendari on no es pot escriure no torna a `programada` per un canvi a Google
@@ -343,7 +357,7 @@ fn cancel_quit()                                      // el JS es queda obert (c
 - `sage`, `wellness` i `terra` són variables CSS a `styles.css` (clar i fosc); no feu servir colors de Tailwind (`red-*`, `orange-*`…) ni hex als components
 - Contrast WCAG AA: `sage-400`+ com a text; `wellness-400` / `terra-500` porten text blanc
 - Dark mode via `data-theme` a `<html>`; les excepcions (`bg-white`, text semàntic) són a `styles.css`
-- Components base a `UI.jsx`: `Button`, `Badge`, `StatusBadge`, `SegmentedControl`, `Combobox` (llistes llargues, p. ex. clients), `Modal` (prop `footer` fora del scroll; `guardChanges` als formularis: Escape, ✕ o clic fora pregunten abans de descartar). Amb un diàleg obert (`hasOpenDialog`) les dreceres globals no actuen. Esborrats amb `confirm({ message, danger: true, confirmText: t.delete })` (focus a Cancel·lar)
+- Components base a `UI.jsx`: `Button`, `Badge`, `StatusBadge`, `SegmentedControl`, `Combobox` (llistes llargues, p. ex. clients), `Modal` (muntat a `<body>` amb `DialogPortal`, com qualsevol capa a pantalla completa: dins d'una vista agafaria el marge de `space-y-*`; prop `footer` fora del scroll; `guardChanges` als formularis: Escape, ✕ o clic fora pregunten abans de descartar). Amb un diàleg obert (`hasOpenDialog`) les dreceres globals no actuen. Esborrats amb `confirm({ message, danger: true, confirmText: t.delete })` (focus a Cancel·lar)
 - Tipografia: **Onest a tot arreu** (UI, títols i PDFs). `font-serif` / `font-mono` són només rols (títols de vista `font-serif text-title`, codis) i també són Onest; xifres amb `tabular-nums`; res per sota d'11 px
 - UI: Onest empaquetada amb @fontsource (`main.jsx`); PDFs: instàncies estàtiques completes (latin-ext, fletxes) a `public/fonts` amb `Onest-OFL.txt`, via `pdfFonts.js`. Cap petició a Google Fonts
 

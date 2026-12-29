@@ -161,8 +161,9 @@ const SuggestionCard = ({ suggestion, clients, onLink, onCreate, onDismiss }) =>
   const [newClientName, setNewClientName]   = useState(
     suggestion.displayName || (suggestion.normalizedName || '').replace(/(^|\s)\S/g, c => c.toUpperCase())
   );
-  const [newClientPhone, setNewClientPhone] = useState(suggestion.contactPhone || '');
-  const [newClientEmail, setNewClientEmail] = useState(suggestion.contactEmail || '');
+  // The contact of an invitation sent by someone else is shown, never filled in
+  const [newClientPhone, setNewClientPhone] = useState(suggestion.external ? '' : suggestion.contactPhone || '');
+  const [newClientEmail, setNewClientEmail] = useState(suggestion.external ? '' : suggestion.contactEmail || '');
 
   const candidateClients = useMemo(() =>
     (suggestion.candidates || [])
@@ -199,6 +200,11 @@ const SuggestionCard = ({ suggestion, clients, onLink, onCreate, onDismiss }) =>
             {(suggestion.contactPhone || suggestion.contactEmail) && (
               <p className="text-xs text-sage-500 mt-0.5 truncate">
                 {t.inbox_event_contact}: {[suggestion.contactPhone, suggestion.contactEmail].filter(Boolean).join(' · ')}
+              </p>
+            )}
+            {suggestion.external && (
+              <p className="flex items-start gap-1.5 text-xs text-warning-dark mt-1.5">
+                <AlertCircle size={13} className="shrink-0 mt-0.5" aria-hidden="true" /> {t.inbox_external}
               </p>
             )}
             {suggestion.contactMismatch && (
