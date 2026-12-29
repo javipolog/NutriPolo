@@ -1119,7 +1119,7 @@ export async function syncGoogleSecrets() {
 const SYNC_FIELDS = [
   'googleEventId', 'sourceCalendarId', 'googleSummary', 'lastSyncedAt', 'remoteUpdated',
   'syncPending', 'syncError', 'syncErrorFor', 'syncAttempts', 'syncConflict', 'conflictShadow',
-  'detachedFromGoogle', 'remoteDeleted', 'restoreRemote',
+  'detachedFromGoogle', 'remoteDeleted', 'remoteKept', 'restoreRemote',
 ];
 
 // Written only by setConsultationReminder / setConsultationReviewRequest. A
@@ -1350,6 +1350,26 @@ async function saveSafetyBackup(s) {
   await invoke('save_data', { key: SAFETY_INFO_KEY, value: JSON.stringify({ date: new Date().toISOString() }) });
 }
 
+/**
+ * What must survive when these consultations are dropped and their Google
+ * events imported again: { [googleEventId]: reminders, review request and,
+ * with `patients`, the patient chosen by hand or in the app }.
+ */
+function eventMemory(consultations, { patients = false } = {}) {
+  const out = {};
+  for (const c of consultations || []) {
+    if (!c.googleEventId) continue;
+    const memory = {
+      ...(c.reminders ? { reminders: c.reminders } : {}),
+      ...(c.reviewRequest ? { reviewRequest: c.reviewRequest } : {}),
+      ...(patients && c.clienteId && c.matchedBy !== 'system'
+        ? { clienteId: c.clienteId, matchStatus: c.matchStatus, matchedBy: c.matchedBy } : {}),
+    };
+    if (Object.keys(memory).length) out[c.googleEventId] = memory;
+  }
+  return out;
+}
+
 /** Collections included in backups and exports (config is added stripped). */
 function backupCollections(s) {
   const { clients, measurements, consultations, nutritionPlans, services, invoices, clientDocuments,
@@ -1387,16 +1407,24 @@ export function restoredState(d, current) {
   const ids = new Set(backupInvoices.map(i => i.id));
   const numbers = new Set(backupInvoices.map(i => i.numero).filter(Boolean));
   const newerInvoices = (current.invoices || []).filter(i => !ids.has(i.id) && !(i.numero && numbers.has(i.numero)));
+  // By id or, for one imported again since the backup, by its Google event
   const sent = new Map((current.consultations || []).filter(c => c.reminders || c.reviewRequest).map(c => [c.id, c]));
+  const sentByEvent = { ...(isPlainObject(current.sentByEvent) ? current.sentByEvent : {}), ...eventMemory(current.consultations) };
   const consultations = (d.consultations || []).map(c => {
-    const now = sent.get(c.id);
+    const now = sent.get(c.id) || (c.googleEventId && sentByEvent[c.googleEventId]);
     return now ? { ...c, reminders: now.reminders ?? c.reminders, reviewRequest: now.reviewRequest ?? c.reviewRequest } : c;
   });
   return {
     keptInvoices: newerInvoices.length + updatedInvoices,
-    patch: restoredPatch(d, current, { invoices: [...backupInvoices, ...newerInvoices], consultations }),
+    patch: restoredPatch(d, { ...current, sentByEvent: omitKeys(sentByEvent, consultations.map(c => c.googleEventId)) }, { invoices: [...backupInvoices, ...newerInvoices], consultations }),
   };
 }
+
+const omitKeys = (obj, keys) => {
+  const out = { ...obj };
+  for (const k of keys) if (k) delete out[k];
+  return out;
+};
 
 const isPlainObject = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
 
@@ -1716,14 +1744,10 @@ const useStore = create(
       },
       // Reminders and review requests already sent are remembered by Google
       // event, so the next sync does not import those appointments as if
-      // nothing had been sent (see takeSentStatus).
+      // nothing had been sent (see takeSentStatus). So is their patient, unless
+      // the sync chose it on its own: that one it finds again.
       resetAgenda: (onlyGoogleSynced = false) => set(s => {
-        const sent = { ...(s.sentByEvent || {}) };
-        for (const c of s.consultations) {
-          if (c.googleEventId && (c.reminders || c.reviewRequest)) {
-            sent[c.googleEventId] = { reminders: c.reminders, reviewRequest: c.reviewRequest };
-          }
-        }
+        const sent = { ...(s.sentByEvent || {}), ...eventMemory(s.consultations, { patients: true }) };
         return {
           consultations: onlyGoogleSynced ? s.consultations.filter(c => !c.googleEventId) : [],
           sentByEvent: sent,
@@ -2010,14 +2034,15 @@ const useStore = create(
         set(s => {
           const calendars = (s.config.googleCalendar?.calendars || []).map(c =>
             c.id === calendarId
-              ? { ...c, massDeletePending: null, lastKnownRemoteCount: null }
+              ? { ...c, massDeletePending: null, keepMissing: false, lastKnownRemoteCount: null }
               : c
           );
           return { config: { ...s.config, googleCalendar: { ...s.config.googleCalendar, calendars } } };
         });
       },
 
-      // Ignore mass-delete once: clear pending AND reset the baseline so the next
+      // Ignore mass-delete once: the next sync keeps the appointments whose event
+      // is gone (`keepMissing`, see _ownEvents). Clear pending AND reset the baseline so the next
       // successful sync re-establishes lastKnownRemoteCount from the current remote
       // count via updateCalendarTracking. Without clearing the baseline, _detectMassDelete
       // sees the same drop on the very next sync and re-suspends immediately.
@@ -2025,7 +2050,7 @@ const useStore = create(
         set(s => {
           const calendars = (s.config.googleCalendar?.calendars || []).map(c =>
             c.id === calendarId
-              ? { ...c, massDeletePending: null, lastKnownRemoteCount: null, lastKnownRemoteSyncAt: null }
+              ? { ...c, massDeletePending: null, keepMissing: true, lastKnownRemoteCount: null, lastKnownRemoteSyncAt: null }
               : c
           );
           return { config: { ...s.config, googleCalendar: { ...s.config.googleCalendar, calendars } } };
@@ -2038,7 +2063,7 @@ const useStore = create(
         set(s => {
           const calendars = (s.config.googleCalendar?.calendars || []).map(c =>
             c.id === calendarId
-              ? { ...c, lastKnownRemoteCount: remoteCount, lastKnownRemoteSyncAt: new Date().toISOString() }
+              ? { ...c, keepMissing: false, lastKnownRemoteCount: remoteCount, lastKnownRemoteSyncAt: new Date().toISOString() }
               : c
           );
           return { config: { ...s.config, googleCalendar: { ...s.config.googleCalendar, calendars } } };
@@ -2353,7 +2378,7 @@ const useStore = create(
       sidebarCollapsed: false,
       appTheme: 'auto',
       clientSearch: '',
-      clientFilters: { estado: 'all', objetivo: 'all' },
+      clientFilters: { estado: 'all', objetivo: 'all', orden: 'nombre' },
       consultationFilters: { dateRange: 'week', locationId: 'all', tipo: 'all', estado: 'all' },
       plansSection: 'plans', // Planes tab: 'plans' | 'foods' | 'recipes'
       // Google calendars not up to date at the last check (staleCalendarIds), not
@@ -2372,7 +2397,7 @@ const useStore = create(
         viewFocus: focus,
         ...(view === 'plans' ? { plansSection: 'plans' } : {}),
         // The list is shown whole: no open record nor filters left from before
-        ...(view === 'clients' ? { selectedClientId: null, clientSearch: '', clientFilters: { estado: 'all', objetivo: 'all' } } : {}),
+        ...(view === 'clients' ? { selectedClientId: null, clientSearch: '', clientFilters: { estado: 'all', objetivo: 'all', orden: get().clientFilters?.orden || 'nombre' } } : {}),
       }),
       clearViewFocus: () => set({ viewFocus: null }),
       openSettingsAt: (sectionId) => set({ currentView: 'settings', settingsFocus: sectionId, viewFocus: null }),

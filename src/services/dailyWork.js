@@ -38,6 +38,30 @@ export function nextAppointment(consultations, consultation) {
 }
 
 /**
+ * What is already in the agenda at the time of `slot` ({ id, fecha, hora,
+ * duracion }): scheduled or completed appointments and personal events that
+ * overlap it. One that starts when another ends does not count.
+ */
+export function overlapping(consultations, personalEvents, slot, defaultMinutes = 45) {
+  const range = (x) => {
+    if (!x?.fecha || !x.hora || x.allDay) return null;
+    const start = new Date(`${x.fecha}T${x.hora}:00`).getTime();
+    return Number.isNaN(start) ? null : [start, start + (Number(x.duracion) || defaultMinutes) * 60000];
+  };
+  const mine = range(slot);
+  if (!mine) return [];
+  const clashes = (x) => {
+    // An appointment reaches the next day at most: skip the rest without building dates
+    const r = Math.abs(Date.parse(x.fecha) - Date.parse(slot.fecha)) <= 86400000 && range(x);
+    return !!r && r[0] < mine[1] && mine[0] < r[1];
+  };
+  return [
+    ...(consultations || []).filter(c => c.id !== slot.id && (c.estado === 'programada' || c.estado === 'completada') && clashes(c)),
+    ...(personalEvents || []).filter(e => !e.cancelled && clashes(e)),
+  ].sort((a, b) => a.hora.localeCompare(b.hora));
+}
+
+/**
  * The appointment booked from a consultation: same client, place and length.
  * After a first visit it is a follow-up, when Settings has that type.
  */

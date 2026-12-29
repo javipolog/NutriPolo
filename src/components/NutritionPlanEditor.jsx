@@ -3,7 +3,7 @@ import {
   ClipboardList, Plus, Edit2, Trash2, X, ChevronDown, ChevronRight,
   Leaf, Download, Mail, FolderDown, CopyPlus
 } from 'lucide-react';
-import { Button, Modal, Input, Textarea, EmptyState, ListFocusBar, SegmentedControl, useToast, useConfirm } from './UI';
+import { Button, Modal, Input, Textarea, EmptyState, ListFocusBar, SegmentedControl, ShowMore, useToast, useConfirm } from './UI';
 import { invoke } from '@tauri-apps/api/tauri';
 import useStore, { formatDate, todayISO, generateId, errMsg } from '../stores/store';
 import { useT, plural } from '../i18n';
@@ -16,6 +16,8 @@ import { open as openUrl } from '@tauri-apps/api/shell';
 import { PLAN_FORMAT, planificacionStats } from '../services/planificacion';
 import { PLAN_STATUS_LABEL } from '../services/planStatus';
 import { useOpenFocused } from '../hooks/useOpenFocused';
+import { useShowMore } from '../hooks/useShowMore';
+import { ClientBrief } from './client/ClientBrief';
 import { usePlanDelivery } from '../hooks/usePlanDelivery';
 import { generatePlanPdf, planPdfFileName } from '../services/planPdf';
 
@@ -294,6 +296,7 @@ const LegacyPlanEditorModal = ({ plan, defaultClientId, onClose }) => {
         </div>
 
         <FoodAlerts client={clients.find(c => c.id === form.clienteId)} className="px-3 py-2 rounded-soft border border-danger/20" />
+        <ClientBrief client={clients.find(c => c.id === form.clienteId)} className="px-3 py-2 rounded-soft border border-sage-200" />
 
         {/* Objectives */}
         <div>
@@ -442,6 +445,7 @@ const PlansList = () => {
       .filter(p => (expiring ? expiring.has(p.id) : filterEstado === 'all' || p.estado === filterEstado))
       .sort((a, b) => (b.fechaInicio || '').localeCompare(a.fechaInicio || ''));
   }, [nutritionPlans, filterEstado, expiringOnly]);
+  const { visible, remaining, showMore } = useShowMore(filtered, { resetKey: `${filterEstado}|${expiringOnly}` });
 
   const changeEstado = (plan, estado) => {
     if (estado === 'activo') activate(plan.id);
@@ -485,7 +489,7 @@ const PlansList = () => {
         />
       ) : (
         <div className="space-y-3">
-          {filtered.map(plan => {
+          {visible.map(plan => {
             const client = clients.find(c => c.id === plan.clienteId);
             const isPlanificacion = plan.formato === PLAN_FORMAT;
             const stats = isPlanificacion ? planificacionStats(plan) : null;
@@ -624,6 +628,7 @@ const PlansList = () => {
               </div>
             );
           })}
+          <ShowMore remaining={remaining} onClick={showMore} />
         </div>
       )}
 

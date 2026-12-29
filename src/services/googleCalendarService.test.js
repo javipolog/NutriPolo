@@ -28,7 +28,7 @@ vi.mock('@tauri-apps/api/tauri', () => ({
         return [...events.values()].filter(ev => ev.status === 'cancelled'
           || (ev.start_datetime >= args.timeMin.slice(0, 10) && ev.start_datetime <= args.timeMax));
       case 'gcal_get_event': {
-        const ev = events.get(args.eventId);
+        const ev = events.get(args.eventId) || (google.master?.id === args.eventId ? google.master : null);
         if (!ev) throw new Error('Get event failed (404) [notFound]: Not Found');
         return ev;
       }
@@ -928,5 +928,132 @@ describe('reconnecting Google in one click', () => {
     const { googleCalendar } = await import('./googleCalendarService');
     expect(googleCalendar.canReconnect({ clientId: 'id', clientSecret: 's', calendars: [] })).toBe(false);
     expect(googleCalendar.canReconnect({ calendars: [{ id: 'a' }] })).toBe(false);
+  });
+});
+
+// ── Edge cases found in the December 2026 audit ──────────────────────────
+
+describe('calendar edge cases', () => {
+  const put = (calId, id, extra = {}) => cal(calId).set(id, {
+    id, summary: 'Consulta - Ana López', start_datetime: '2026-10-20T10:00:00+02:00', end_datetime: '2026-10-20T10:45:00+02:00',
+    status: 'confirmed', updated: stamp(), organizer_self: true, attendees: [], ...extra,
+  });
+  const gone = (calId, id) => cal(calId).set(id, { id, status: 'cancelled', start_datetime: '', end_datetime: '', updated: stamp() });
+  const sync = () => { tick(); return googleCalendar.syncAll(); };
+  const all = () => useStore.getState().consultations;
+  const byEvent = (id) => all().filter(c => c.googleEventId === id);
+  const setCalendar = (id, data) => useStore.setState(s => ({ config: { ...s.config, googleCalendar: { ...s.config.googleCalendar,
+    calendars: s.config.googleCalendar.calendars.map(c => (c.id === id ? { ...c, ...data } : c)) } } }));
+
+  it.each([[CAL, CLINIC], [CLINIC, CAL]])('an appointment moved from %s to %s keeps its record and patient', async (from, to) => {
+    put(from, 'm1');
+    await sync();
+    const before = byEvent('m1')[0];
+    expect(before.clienteId).toBe('ana');
+    useStore.getState().updateConsultation(before.id, { tipo: 'Primera visita', notasPrivadas: 'x' }, { sync: true });
+    tick();
+    gone(from, 'm1');
+    put(to, 'm1', { start_datetime: '2026-10-21T11:00:00+02:00', end_datetime: '2026-10-21T11:45:00+02:00' });
+    await sync();
+    await sync();
+    expect(byEvent('m1')).toHaveLength(1);
+    expect(byEvent('m1')[0]).toMatchObject({
+      id: before.id, clienteId: 'ana', tipo: 'Primera visita', estado: 'programada', sourceCalendarId: to, fecha: '2026-10-21', hora: '11:00',
+    });
+    expect(byEvent('m1')[0].remoteDeleted).toBeFalsy();
+  });
+
+  it('an appointment left cancelled by an earlier move comes back', async () => {
+    useStore.setState({ consultations: [{ id: 'c1', clienteId: 'ana', fecha: '2026-10-20', hora: '10:00', duracion: 45, estado: 'cancelada',
+      googleEventId: 'm2', sourceCalendarId: CLINIC, remoteDeleted: true, remoteUpdated: stamp(), lastSyncedAt: stamp() }] });
+    put(CAL, 'm2');
+    await sync();
+    expect(byEvent('m2')).toHaveLength(1);
+    expect(consultation('c1')).toMatchObject({ estado: 'programada', sourceCalendarId: CAL, clienteId: 'ana' });
+  });
+
+  it('an app appointment made recurring in Google brings its repetitions', async () => {
+    const c = useStore.getState().addConsultation({ clienteId: 'ana', fecha: '2026-10-20', hora: '10:00', duracion: 45, estado: 'programada' });
+    await sync();
+    const master = googleEventIdFor(c.id);
+    const event = cal(CAL).get(master);
+    cal(CAL).delete(master);
+    tick();
+    for (const day of ['20', '27']) {
+      put(CAL, `${master}_202610${day}T080000Z`, { nutripolo_id: c.id,
+        start_datetime: `2026-10-${day}T10:00:00+02:00`, end_datetime: `2026-10-${day}T10:45:00+02:00` });
+    }
+    google.master = { ...event, updated: stamp() };
+    await sync();
+    await sync();
+    google.master = null;
+    expect(all()).toHaveLength(2);
+    expect(consultation(c.id)).toMatchObject({ fecha: '2026-10-20', googleEventId: `${master}_20261020T080000Z`, clienteId: 'ana' });
+    expect(all().find(x => x.id !== c.id)).toMatchObject({ fecha: '2026-10-27', clienteId: 'ana', estado: 'programada' });
+  });
+
+  it('resetting the agenda keeps the patient of the appointments that come back', async () => {
+    useStore.setState({ clients: [{ id: 'ana', nombre: 'Ana López' }, { id: 'ana2', nombre: 'Ana López' }] });
+    const c = useStore.getState().addConsultation({ clienteId: 'ana2', fecha: '2026-10-20', hora: '10:00', duracion: 45, estado: 'programada' });
+    await sync();
+    useStore.getState().resetAgenda();
+    await sync();
+    expect(byEvent(googleEventIdFor(c.id))[0]).toMatchObject({ clienteId: 'ana2' });
+  });
+
+  it('an app appointment unknown here finds its patient by the title', async () => {
+    put(CAL, 'npabc', { nutripolo_id: 'other-pc' });
+    await sync();
+    expect(byEvent('npabc')[0]).toMatchObject({ clienteId: 'ana', matchStatus: 'exact' });
+  });
+
+  describe('mass deletion', () => {
+    const suspended = async () => {
+      for (let i = 0; i < 8; i++) put(CLINIC, `e${i}`, { start_datetime: `2026-10-2${i}T10:00:00+02:00`, end_datetime: `2026-10-2${i}T10:45:00+02:00` });
+      await sync();
+      tick();
+      for (let i = 0; i < 8; i++) gone(CLINIC, `e${i}`);
+      await sync();
+      expect(all()).toHaveLength(8);
+    };
+
+    it('ignoring it keeps the appointments, without duplicates if the events return', async () => {
+      await suspended();
+      useStore.getState().ignoreMassDeleteOnce(CLINIC);
+      await sync();
+      await sync();
+      expect(all().filter(c => c.estado === 'programada')).toHaveLength(8);
+      tick();
+      put(CLINIC, 'e1', { start_datetime: '2026-10-21T12:00:00+02:00', end_datetime: '2026-10-21T12:45:00+02:00' });
+      await sync();
+      expect(byEvent('e1')).toHaveLength(1);
+      expect(byEvent('e1')[0].hora).toBe('12:00');
+      // Alive again: a later deletion counts
+      tick();
+      gone(CLINIC, 'e1');
+      await sync();
+      expect(byEvent('e1')).toHaveLength(0);
+      expect(all()).toHaveLength(7);
+    });
+
+    it('accepting it removes them', async () => {
+      await suspended();
+      useStore.getState().acceptMassDelete(CLINIC);
+      await sync();
+      expect(all()).toHaveLength(0);
+    });
+  });
+
+  it('a cancellation made offline is not lost to a later change in Google', async () => {
+    const c = useStore.getState().addConsultation({ clienteId: 'ana', fecha: '2026-10-20', hora: '10:00', duracion: 45, estado: 'programada' });
+    await sync();
+    tick();
+    useStore.getState().updateConsultation(c.id, { estado: 'cancelada' });
+    tick();
+    const ev = cal(CAL).get(googleEventIdFor(c.id));
+    cal(CAL).set(ev.id, { ...ev, location: 'Sala 2', updated: stamp() });
+    await sync();
+    expect(consultation(c.id).estado).toBe('cancelada');
+    expect(cal(CAL).get(ev.id).status).toBe('cancelled');
   });
 });

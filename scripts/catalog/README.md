@@ -12,6 +12,11 @@ node scripts/catalog/import-mercadona.mjs
 
 Solo necesita Node; no hay que instalar nada más.
 
+Para las versiones publicadas lo genera GitHub Actions (`catalog.yml`): cada mes,
+cuando cambia esta carpeta en `main` o a mano (Actions → Food catalog → Run
+workflow). La publicación usa el último y solo lo genera ella si no hay ninguno.
+`node scripts/catalog/check.mjs` dice qué alimentos de la lista faltan.
+
 ### Qué entra
 
 Por defecto, solo la lista corta de `basics.json`: unos 290 alimentos básicos

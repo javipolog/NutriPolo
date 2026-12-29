@@ -203,3 +203,16 @@ describe('pickSuggestion', () => {
     expect(pickSuggestion([none], { ...a, contactMismatch: true })).toBeUndefined();
   });
 });
+
+describe('appointment words around the name', () => {
+  it.each([
+    ['Cita con Ana López', 'Ana López'],
+    ['Consulta de Ana López', 'Ana López'],
+    ['Ana López online', 'Ana López'],
+    ['Ana López seguimiento online', 'Ana López'],
+    ['Primera visita Ana López', 'Ana López'],
+    ['De la Cruz Ana', 'De la Cruz Ana'],
+    ['Ana Bono', 'Ana Bono'],
+    ['María del Mar Ruiz', 'María del Mar Ruiz'],
+  ])('%s → %s', (title, name) => expect(extractPatientName(title)).toBe(name));
+});

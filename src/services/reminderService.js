@@ -102,6 +102,27 @@ export function isQuietTime(now, quietHours) {
   return from < to ? (cur >= from && cur < to) : (cur >= from || cur < to);
 }
 
+/** Time kept free before the quiet hours when a reminder cannot go out after them. */
+const EVENING_WINDOW_MS = 2 * 3600000;
+/** Less than this between the end of the quiet hours and the limit is too tight. */
+const MORNING_MARGIN_MS = 30 * 60000;
+
+/**
+ * When a reminder may go out: `leadHours` before the appointment. If the quiet
+ * hours last until it would be too late (first appointment of the day, few
+ * hours of lead), it goes out the evening before instead of never.
+ */
+export function reminderOpensAt(start, leadHours, rc) {
+  const opens = start.getTime() - leadHours * 3600000;
+  const last = new Date(start.getTime() - rc.minLeadHours * 3600000 - MORNING_MARGIN_MS);
+  if (!isQuietTime(last, rc.quietHours)) return opens;
+  const [h, m] = rc.quietHours.from.split(':').map(Number);
+  const quietFrom = new Date(last);
+  quietFrom.setHours(h, m || 0, 0, 0);
+  if (quietFrom > last) quietFrom.setDate(quietFrom.getDate() - 1);
+  return Math.min(opens, quietFrom.getTime() - EVENING_WINDOW_MS);
+}
+
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 /** The client's address for a channel (valid email / wa.me phone), or ''. */
@@ -137,7 +158,7 @@ export function reminderState({ consultation, client, channel, config, now }) {
   if (!channelContact(channel, client, config)) return 'no_contact';
   const msToStart = start.getTime() - now;
   if (msToStart < rc.minLeadHours * 3600000) return 'too_late';
-  if (msToStart > rc[channel].leadHours * 3600000) return 'upcoming';
+  if (now < reminderOpensAt(start, rc[channel].leadHours, rc)) return 'upcoming';
   return 'due';
 }
 

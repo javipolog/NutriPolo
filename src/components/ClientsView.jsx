@@ -1,7 +1,9 @@
 import React, { useState, useMemo } from 'react';
 import { clientMatcher } from '../services/search';
 import { Users, Plus, Edit2, Trash2, Search, MessageCircle, ChevronRight, Phone } from 'lucide-react';
-import { Button, Input, EmptyState, ListFocusBar, useToast, useConfirm } from './UI';
+import { Button, Input, EmptyState, ListFocusBar, ShowMore, useToast, useConfirm } from './UI';
+import { useShowMore } from '../hooks/useShowMore';
+import { CLIENT_ORDERS, sortClients } from '../services/clientList';
 import useStore, { formatDate, lastVisitByClient } from '../stores/store';
 import { openWhatsAppChat } from '../services/reminderService';
 import { useT, plural } from '../i18n';
@@ -45,14 +47,15 @@ export const ClientsView = () => {
 
   const filtered = useMemo(() => {
     const matches = clientMatcher(clientSearch);
-    return clients.filter(c => {
+    return sortClients(clients.filter(c => {
       if (followUps && !followUps.has(c.id)) return false;
       if (!matches(c)) return false;
       if (clientFilters.estado !== 'all' && c.estado !== clientFilters.estado) return false;
       if (clientFilters.objetivo !== 'all' && !(c.objetivos || []).includes(clientFilters.objetivo)) return false;
       return true;
-    });
-  }, [clients, clientSearch, clientFilters, followUps]);
+    }), clientFilters.orden, lastVisit);
+  }, [clients, clientSearch, clientFilters, followUps, lastVisit]);
+  const { visible, remaining, showMore } = useShowMore(filtered, { resetKey: JSON.stringify([clientSearch, clientFilters, followUpsOnly]) });
 
   // If a client is selected, show detail view
   if (selectedClientId) {
@@ -125,6 +128,14 @@ export const ClientsView = () => {
             <option key={k} value={k}>{t[key]}</option>
           ))}
         </select>
+        <select
+          value={clientFilters.orden || 'nombre'}
+          onChange={e => setClientFilters({ orden: e.target.value })}
+          aria-label={t.clients_order}
+          className="px-3 py-2 text-sm bg-white border border-sage-300 rounded-button text-sage-700 focus:outline-none focus:border-wellness-400"
+        >
+          {CLIENT_ORDERS.map(o => <option key={o} value={o}>{t[`clients_order_${o}`]}</option>)}
+        </select>
       </div>
 
       {followUpsOnly && <ListFocusBar text={t.pending_followups_desc} onClear={clearViewFocus} />}
@@ -140,19 +151,20 @@ export const ClientsView = () => {
           action={clients.length === 0 ? { label: t.new_client, onClick: () => setShowModal(true) } : null}
         />
       ) : (
-        <div className="grid gap-3">
-          {filtered.map(client => (
+        <div className="grid gap-2">
+          {visible.map(client => (
             <div
               key={client.id}
-              className="bg-white border border-sage-200 rounded-soft shadow-card hover:shadow-card-hover transition-shadow p-4 flex items-center gap-4"
+              className="bg-white border border-sage-200 rounded-soft shadow-card hover:shadow-card-hover transition-shadow px-4 py-2 flex items-center gap-3"
             >
               {/* Avatar */}
-              <div className="w-10 h-10 rounded-full bg-wellness-100 flex items-center justify-center shrink-0 text-wellness-600 font-semibold text-sm">
+              <div className="w-9 h-9 rounded-full bg-wellness-100 flex items-center justify-center shrink-0 text-wellness-600 font-semibold text-sm">
                 {(client.nombre || '?').charAt(0).toUpperCase()}
               </div>
 
               {/* Info */}
-              <div className="flex-1 min-w-0 cursor-pointer" onClick={() => setSelectedClientId(client.id)}>
+              <div className="flex-1 min-w-0 cursor-pointer flex items-center gap-4" onClick={() => setSelectedClientId(client.id)}>
+                <div className="flex-1 min-w-0">
                 <div className="flex items-center gap-2">
                   <p className="font-medium text-sage-900 truncate">{client.nombre}</p>
                   <span className={`text-[11px] px-1.5 py-0.5 rounded-badge font-medium ${
@@ -169,8 +181,9 @@ export const ClientsView = () => {
                     ? <span>{t.client_last_visit}: {formatDate(lastVisit.get(client.id))}</span>
                     : <span className="text-warning">{t.client_no_visits}</span>}
                 </div>
+                </div>
                 {(client.objetivos || []).length > 0 && (
-                  <div className="flex flex-wrap gap-1 mt-1.5">
+                  <div className="hidden lg:flex flex-wrap justify-end gap-1 max-w-xs">
                     {client.objetivos.slice(0, 3).map(o => (
                       <span key={o} className="text-[11px] px-1.5 py-0.5 bg-wellness-50 text-wellness-600 rounded-badge">
                         {optionLabel(GOALS, t, o)}
@@ -217,6 +230,7 @@ export const ClientsView = () => {
               </div>
             </div>
           ))}
+          <ShowMore remaining={remaining} onClick={showMore} />
         </div>
       )}
 

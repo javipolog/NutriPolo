@@ -1,10 +1,10 @@
 import React, { useState, useMemo } from 'react';
 import { Button, Modal, Input, Textarea, SegmentedControl, Combobox, useToast, useConfirm } from './UI';
-import useStore, { todayISO, canPushToCalendar, changedFields } from '../stores/store';
+import useStore, { todayISO, canPushToCalendar, changedFields, filterVisibleConsultations, filterVisiblePersonalEvents } from '../stores/store';
 import { useT, useLocale } from '../i18n';
 import { AlertTriangle, CheckCircle2, Mail, MessageCircle, Trash2 } from 'lucide-react';
 import { googleCalendar, shortGcalError, notesGoToGoogle } from '../services/googleCalendarService';
-import { buildNextAppointment, nextAppointment } from '../services/dailyWork';
+import { buildNextAppointment, nextAppointment, overlapping } from '../services/dailyWork';
 import { reminderSlot } from '../services/reminderService';
 import { useReminderActions } from '../hooks/useReminderActions';
 import { SendEmailModal } from './SendEmailModal';
@@ -16,6 +16,19 @@ const BlockedHourWarning = () => {
     <div className="flex items-center gap-2 px-3 py-2 bg-warning-light border border-warning/30 rounded-soft text-xs text-warning">
       <AlertTriangle size={14} className="shrink-0" />
       <span>{t.blocked_hours_warning}</span>
+    </div>
+  );
+};
+
+/** What the agenda already has at that time. Only a warning: two may be booked on purpose. */
+const OverlapWarning = ({ items, clients }) => {
+  const t = useT();
+  if (!items.length) return null;
+  const name = (x) => clients.find(c => c.id === x.clienteId)?.nombre || x.googleSummary || x.title || t.calendar_no_client;
+  return (
+    <div role="status" className="flex items-start gap-2 px-3 py-2 bg-warning-light border border-warning/30 rounded-soft text-xs text-warning-dark">
+      <AlertTriangle size={14} className="shrink-0 mt-px" aria-hidden="true" />
+      <span>{t.consultation_overlap.replace('{list}', items.map(x => `${x.hora} ${name(x)}`).join(', '))}</span>
     </div>
   );
 };
@@ -109,6 +122,12 @@ export const ConsultationModal = ({ consultation, defaultClientId, defaultDate, 
     const h = parseInt(hora.split(':')[0]);
     return (config.blockedHours || []).some(b => b.dayOfWeek === dow && h >= b.startHour && h < b.endHour);
   };
+  const personalEvents = useStore(s => s.personalEvents);
+  const agenda = useMemo(() => [
+    filterVisibleConsultations(consultations, config.googleCalendar),
+    filterVisiblePersonalEvents(personalEvents, config.googleCalendar),
+  ], [consultations, personalEvents, config.googleCalendar]);
+  const overlaps = (slot) => overlapping(...agenda, slot, config.defaultConsultationDuration || 45);
   const [takeMeasurement, setTakeMeasurement] = useState(false);
   const [measureForm, setMeasureForm] = useState({ peso: '', grasaCorporal: '', cintura: '' });
   const set = (k, v) => setForm(f => ({ ...f, [k]: v }));
@@ -312,6 +331,9 @@ export const ConsultationModal = ({ consultation, defaultClientId, defaultDate, 
         </div>
 
         {isBlockedHour(form.fecha, form.hora) && <BlockedHourWarning />}
+        {form.estado === 'programada' && (
+          <OverlapWarning clients={clients} items={overlaps({ ...form, id: consultation?.id })} />
+        )}
 
         {/* Location + type */}
         <div className="grid grid-cols-2 gap-3">
@@ -397,6 +419,9 @@ export const ConsultationModal = ({ consultation, defaultClientId, defaultDate, 
             </p>
           )}
           {next.fecha && isBlockedHour(next.fecha, nextHora) && <BlockedHourWarning />}
+          {next.fecha && (
+            <OverlapWarning clients={clients} items={overlaps({ fecha: next.fecha, hora: nextHora, duracion: form.duracion })} />
+          )}
         </fieldset>
 
         {/* Measurement section */}

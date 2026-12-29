@@ -1,8 +1,8 @@
 import React, { useState, useEffect } from 'react';
 import { useShallow } from 'zustand/react/shallow';
-import { ArrowLeft, Edit2, MessageCircle, Phone, Mail, Leaf, FileText, Calendar, ClipboardList, Receipt, ClipboardEdit, Unlink } from 'lucide-react';
+import { ArrowLeft, Edit2, MessageCircle, Phone, Mail, Leaf, FileText, Calendar, ClipboardList, Receipt, ClipboardEdit, Unlink, Download } from 'lucide-react';
 import { Button, StatusBadge, useToast, useConfirm, clickableProps } from './UI';
-import useStore, { formatDate, formatCurrency, calcIMC } from '../stores/store';
+import useStore, { formatDate, formatCurrency, calcIMC, errMsg } from '../stores/store';
 import { useT, useLocale } from '../i18n';
 import { GOALS, DIET_RESTRICTIONS, ACTIVITY_LEVELS, optionLabel } from '../clientOptions';
 import { ClientModal } from './ClientModal';
@@ -15,6 +15,9 @@ import { MeasurementChart } from './MeasurementChart';
 import { InterviewTab } from './client/InterviewTab';
 import { FoodAlerts } from './client/FoodAlerts';
 import { entrevistaTotals } from '../services/entrevista';
+import { clientExport, clientExportFileName } from '../services/clientExport';
+import { save } from '@tauri-apps/api/dialog';
+import { writeTextFile } from '@tauri-apps/api/fs';
 import { ClientDocuments } from './ClientDocuments';
 import { SendEmailModal } from './SendEmailModal';
 import { openWhatsAppChat } from '../services/reminderService';
@@ -96,6 +99,18 @@ export const ClientDetailView = ({ clientId, onBack }) => {
     if (!result.success) toast.error(t.no_phone_number);
   };
 
+  // Copy of their data for the client (they can ask for it by law)
+  const exportData = async () => {
+    try {
+      const path = await save({ defaultPath: clientExportFileName(client), filters: [{ name: 'JSON', extensions: ['json'] }] });
+      if (!path) return;
+      await writeTextFile(path, JSON.stringify(clientExport(useStore.getState(), client.id), null, 2));
+      toast.success(t.client_export_done);
+    } catch (e) {
+      toast.error(t.client_export_error.replace('{error}', errMsg(e)));
+    }
+  };
+
   const TABS = [
     { id: 'profile',       label: t.tab_profile },
     { id: 'interview',     label: t.tab_interview },
@@ -145,6 +160,7 @@ export const ClientDetailView = ({ clientId, onBack }) => {
             <div className="flex items-center gap-1">
               <Button variant="ghost" size="sm" onClick={openWhatsApp} icon={MessageCircle}>WhatsApp</Button>
               <Button variant="ghost" size="sm" onClick={() => setShowEdit(true)} icon={Edit2}>{t.edit}</Button>
+              <Button variant="ghost" size="sm" onClick={exportData} icon={Download} title={t.client_export_hint}>{t.client_export}</Button>
             </div>
             {/* Create records for this client without leaving the profile */}
             <div className="flex flex-wrap justify-end gap-2">
@@ -326,7 +342,7 @@ export const ClientDetailView = ({ clientId, onBack }) => {
               {nutritionPlans.length === 0 ? (
                 <p className="text-center text-sage-400 py-8 text-sm">{t.no_plans}</p>
               ) : (
-                nutritionPlans.map(p => (
+                [...nutritionPlans].sort((a, b) => (b.fechaInicio || '').localeCompare(a.fechaInicio || '')).map(p => (
                   <button
                     key={p.id}
                     type="button"
@@ -336,7 +352,7 @@ export const ClientDetailView = ({ clientId, onBack }) => {
                     <div className="flex items-start justify-between">
                       <div>
                         <p className="font-medium text-sage-800">{p.nombre}</p>
-                        <p className="text-xs text-sage-400 mt-0.5">{formatDate(p.fechaInicio)} — {formatDate(p.fechaFin)}</p>
+                        <p className="text-xs text-sage-400 mt-0.5">{formatDate(p.fechaInicio)}{p.fechaFin ? ` → ${formatDate(p.fechaFin)}` : ''}</p>
                         {p.kcalObjetivo && <p className="text-xs text-wellness-500 mt-1">{p.kcalObjetivo} kcal/día</p>}
                       </div>
                       <span className={`text-xs px-2 py-0.5 rounded-badge ${

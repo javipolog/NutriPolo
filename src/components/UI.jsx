@@ -704,6 +704,17 @@ export const ListFocusBar = ({ text, onClear }) => {
   );
 };
 
+// Under a list cut by useShowMore
+export const ShowMore = ({ remaining, onClick }) => {
+  const t = useT();
+  if (!remaining) return null;
+  return (
+    <div className="flex justify-center pt-1">
+      <Button variant="secondary" onClick={onClick}>{t.list_show_more.replace('{n}', remaining)}</Button>
+    </div>
+  );
+};
+
 // ============================================
 // COMBOBOX
 // Searchable single choice for long lists (clients).

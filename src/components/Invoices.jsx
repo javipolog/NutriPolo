@@ -1,13 +1,14 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useDeferredValue } from 'react';
 import { Plus, Trash2, Edit2, Receipt, Search, FileDown, Mail, FileSpreadsheet } from 'lucide-react';
-import { Button, EmptyState, SegmentedControl, StatusBadge, useToast, useConfirm } from './UI';
+import { Button, EmptyState, SegmentedControl, ShowMore, StatusBadge, useToast, useConfirm } from './UI';
 import useStore, { formatCurrency, formatDate, canDeleteInvoice, errMsg, filterVisibleConsultations } from '../stores/store';
 import { useT, plural } from '../i18n';
 import { InvoiceModal, downloadInvoicePdf } from './InvoiceModal';
 import { SendEmailModal } from './SendEmailModal';
 import { UnbilledConsultations } from './UnbilledConsultations';
 import { useOpenFocused } from '../hooks/useOpenFocused';
-import { matchesText } from '../services/search';
+import { useShowMore } from '../hooks/useShowMore';
+import { foldText } from '../services/search';
 import {
   isIssued, isCorrective, invoiceClientName, issuedInPeriod, periodTotals, incomeBookCsv, quarterOf, countsInTotals, invoiceStatus, outstanding, unbilledByClient,
 } from '../services/invoicing';
@@ -51,19 +52,26 @@ export const Invoices = () => {
     return [...ys].sort().reverse();
   }, [invoices]);
 
+  // Text to search in, prepared once: typing must not go through every client again
+  const searchText = useMemo(() => new Map(invoices.map(inv => [inv.id, foldText(
+    [inv.numero, invoiceClientName(inv, clients), inv.concepto, ...(inv.items || []).map(i => i.descripcion)].join('\n')
+  )])), [invoices, clients]);
+  const query = useDeferredValue(search);
+
   const filtered = useMemo(() => {
-    const matches = matchesText(search);
+    const q = foldText(query);
     return invoices.filter(inv => {
       if (filterYear !== 'all' && inv.fecha?.slice(0, 4) !== filterYear) return false;
       if (filterYear !== 'all' && filterQuarter && quarterOf(inv.fecha) !== filterQuarter) return false;
       if (filterEstado !== 'all' && invoiceStatus(inv) !== filterEstado) return false;
-      return matches(inv.numero, invoiceClientName(inv, clients), inv.concepto, ...(inv.items || []).map(i => i.descripcion));
+      return !q || searchText.get(inv.id).includes(q);
     }).sort((a, b) => {
       // Drafts first, then by number (newest first)
       if (isIssued(a) !== isIssued(b)) return isIssued(a) ? 1 : -1;
       return (b.numero || '').localeCompare(a.numero || '', undefined, { numeric: true });
     });
-  }, [invoices, clients, search, filterYear, filterQuarter, filterEstado]);
+  }, [invoices, searchText, query, filterYear, filterQuarter, filterEstado]);
+  const { visible, remaining, showMore } = useShowMore(filtered, { resetKey: [query, filterYear, filterQuarter, filterEstado].join('|') });
 
   // Figures of the period: issued invoices only (drafts are not income yet)
   const totals = useMemo(() => periodTotals(filtered.filter(isIssued), invoices), [filtered, invoices]);
@@ -240,7 +248,7 @@ export const Invoices = () => {
               </tr>
             </thead>
             <tbody className="divide-y divide-sage-100">
-              {filtered.map(inv => {
+              {visible.map(inv => {
                 const issued = isIssued(inv);
                 const loc = inv.locationId ? locations.find(l => l.id === inv.locationId) : null;
                 const label = inv.numero || t.invoice_status_draft;
@@ -292,6 +300,7 @@ export const Invoices = () => {
           </table>
         </div>
       )}
+      <ShowMore remaining={remaining} onClick={showMore} />
       </>
       )}
 

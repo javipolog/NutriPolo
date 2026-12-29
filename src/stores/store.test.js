@@ -589,6 +589,24 @@ describe('restoring a backup', () => {
     expect(useStore.getState().sentByEvent).toEqual({ g1: { reminders: sent } });
   });
 
+  it('does not send again what went out for an appointment deleted or imported again since the copy', async () => {
+    const sent = { email: { status: 'sent', slot: '2026-02-03T10:00' } };
+    const appointment = (id, googleEventId, extra) => ({ id, googleEventId, clienteId: 'k1', fecha: '2026-02-03', hora: '10:00', estado: 'programada', ...extra });
+    files['backup-2026-02-01'] = JSON.stringify({ version: 17, data: {
+      clients: [{ id: 'k1', nombre: 'Ana' }], consultations: [appointment('old1', 'g1'), appointment('old2', 'g2')],
+    } });
+    useStore.setState({
+      clients: [{ id: 'k1', nombre: 'Ana' }],
+      consultations: [appointment('new1', 'g1', { reminders: sent }), appointment('new3', 'g3', { reminders: sent })],
+      sentByEvent: { g2: { reminders: sent } },
+    });
+    await useStore.getState().restoreFromAutoBackup('2026-02-01');
+    const s = useStore.getState();
+    expect(s.consultations.map(c => c.reminders)).toEqual([sent, sent]);
+    // Not in the copy: it comes back with the next sync, already reminded
+    expect(s.sentByEvent).toEqual({ g3: { reminders: sent } });
+  });
+
   it('includes the patient inbox in new backups', async () => {
     useStore.setState({ clients: [{ id: 'k1', nombre: 'Ana' }], patientSuggestions: [{ id: 'sg9', status: 'pending' }], lastBackupDate: null });
     const { invoke } = await import('@tauri-apps/api/tauri');

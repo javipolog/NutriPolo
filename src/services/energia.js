@@ -85,6 +85,19 @@ export function tmb({ sexo, peso, tallaCm, edad, formula = 'harris' }) {
 
 export const factorActividad = (nivel) => FACTORES_ACTIVIDAD.find(([id]) => id === nivel)?.[1] ?? null;
 
+/**
+ * Pesatge per a `calcularEnergia` (de més antic a més nou): l'últim amb pes
+ * (una columna només amb la regla o una nota no l'ha de deixar en blanc) i
+ * l'última taxa metabòlica de la bàscula.
+ */
+export function energyMeasurement(measurements) {
+  const list = [...(measurements || [])].reverse();
+  const withWeight = list.find(m => m.peso !== '' && m.peso != null);
+  const withBmr = list.find(m => m.tasaMetabolica !== '' && m.tasaMetabolica != null);
+  if (!withWeight && !withBmr) return list[0];
+  return { ...(withWeight || {}), tasaMetabolica: withBmr?.tasaMetabolica };
+}
+
 /** Repartiment d'unes kcal segons percentatges: [{ key, pct, kcal, g }]. */
 export function macros(kcal, pct = DEFAULT_MACROS) {
   return MACROS.map(([key, kcalPerG]) => {

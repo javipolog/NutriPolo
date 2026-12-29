@@ -2,7 +2,9 @@
 
 La revisión fue de solo lectura.
 
-**Estado (29/12/2026)**: hechos el bloque 1 (A1-A7, borradores en pendiente de cobro, céntimo de las rectificativas y rectificativas repetidas), el bloque 2 (A8-A13) y el bloque 3 (uso diario: diálogos, Inicio, próxima cita, búsqueda y estado de los planes). El resto sigue pendiente.
+**Estado (29/12/2026)**: hechos el bloque 1 (A1-A7, borradores en pendiente de cobro, céntimo de las rectificativas y rectificativas repetidas), el bloque 2 (A8-A13) y el bloque 3 (uso diario: diálogos, Inicio, próxima cita, búsqueda y estado de los planes). Del bloque 4 están hechos los fallos del calendario y los recordatorios de primera hora, la publicación (catálogo aparte, novedades en el aviso de actualización y caché de Rust), las listas largas, la limpieza de textos y archivos, y tres funciones: resumen del paciente en el editor de planes, exportar los datos de un paciente y aviso de solapes.
+
+Pendiente: «Datos y seguridad», «Planes y mediciones», la primera sincronización de muchos eventos, y las funciones 3, 4 (la revisión antes de enviar), 5, 7 y 8 (arrastrar citas) de la sección 4.
 
 **Cómo leerlo**
 

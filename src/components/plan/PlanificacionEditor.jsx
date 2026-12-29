@@ -25,6 +25,7 @@ import { parseDecimal } from '../../services/energia';
 import { foodMatcher, foodImageUrl, productName } from '../../services/foodCatalog';
 import { useFoodLibrary } from '../../hooks/useFoodLibrary';
 import { FoodAlerts } from '../client/FoodAlerts';
+import { ClientBrief } from '../client/ClientBrief';
 import { PdfPreview } from './PdfPreview';
 import { WebRecipePicker } from './WebRecipePicker';
 import { FoodCatalogPicker } from './FoodCatalogPicker';
@@ -1090,6 +1091,7 @@ export const PlanificacionEditor = ({ plan, defaultClientId, basePlan, onClose }
         )}
       </header>
       <FoodAlerts client={client} className="px-4 py-2 border-b border-danger/20 shrink-0" />
+      <ClientBrief client={client} className="px-4 py-2 border-b border-sage-300 shrink-0" />
 
       {!form ? (
         <div className="flex-1 flex items-start justify-center p-10">

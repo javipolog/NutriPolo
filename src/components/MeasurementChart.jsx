@@ -5,6 +5,7 @@ import { formatDateShort, calcIMC } from '../stores/store';
 import { FollowUpTable } from './client/FollowUpTable';
 import { EnergyNeedsCard } from './client/EnergyNeedsCard';
 import { useT } from '../i18n';
+import { energyMeasurement } from '../services/energia';
 import { useChartTheme } from '../hooks/useChartTheme';
 
 // Y axis fitted to the data with a little headroom, instead of starting at 0
@@ -16,14 +17,7 @@ export const MeasurementChart = ({ client, measurements }) => {
   const c = useChartTheme();
   const [chartType, setChartType] = useState('weight');
 
-  // Energy needs from the last weigh-in that has a weight (a column with only
-  // the period or a note must not blank them), and the last scale BMR
-  const energyMeasurement = (() => {
-    const withWeight = [...measurements].reverse().find(m => m.peso !== '' && m.peso != null);
-    const withBmr = [...measurements].reverse().find(m => m.tasaMetabolica !== '' && m.tasaMetabolica != null);
-    if (!withWeight && !withBmr) return measurements[measurements.length - 1];
-    return { ...(withWeight || {}), tasaMetabolica: withBmr?.tasaMetabolica };
-  })();
+  const lastForEnergy = energyMeasurement(measurements);
 
   const chartData = measurements.map(m => ({
     fecha: formatDateShort(m.fecha),
@@ -96,7 +90,7 @@ export const MeasurementChart = ({ client, measurements }) => {
         </div>
       )}
 
-      <EnergyNeedsCard client={client} lastMeasurement={energyMeasurement} />
+      <EnergyNeedsCard client={client} lastMeasurement={lastForEnergy} />
     </div>
   );
 };

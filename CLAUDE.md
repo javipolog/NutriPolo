@@ -46,13 +46,13 @@ nutripolo-app/
 │   │   ├── client/FollowUpTable.jsx  # Taula de seguiments de pesatge (mètriques × dates)
 │   │   ├── client/EnergyNeedsCard.jsx # Necessitats energètiques (TMB, NEED, macros)
 │   │   ├── client/FoodAlerts.jsx     # Franja d'al·lèrgies i intoleràncies (editors de plans i capçalera de la fitxa)
+│   │   ├── client/ClientBrief.jsx    # Resum de la clienta als editors de plans (pes, necessitats, gustos, salut)
 │   │   ├── client/fields.jsx         # Camps compactes (AutoTextarea, NumberInput, dreceres)
 │   │   ├── ClientDocuments.jsx       # Gestio de documents per client
 │   │   ├── ClientModal.jsx           # Modal creacio/edicio clients
 │   │   ├── ClientsView.jsx           # Llistat de clients
 │   │   ├── CommandPalette.jsx        # Paleta de comandes (Ctrl+K)
 │   │   ├── ConsultationModal.jsx     # Modal creacio/edicio consultes + GCal push
-│   │   ├── ConsultationsView.jsx     # Llistat de consultes
 │   │   ├── Dashboard.jsx             # Vista principal amb estadistiques
 │   │   ├── AppointmentsToClose.jsx   # Inici: cites passades per tancar (Completada / No va venir)
 │   │   ├── UnbilledConsultations.jsx # Facturació: consultes sense facturar, per client
@@ -85,6 +85,7 @@ nutripolo-app/
 │   │   ├── useBackgroundJobs.js      # Auto-sync GCal + enviament automatic de recordatoris
 │   │   ├── useReminderActions.js     # Accions de recordatori (WhatsApp / email) amb registre
 │   │   ├── useWebRecipes.js          # Receptes de la web en memòria cau + sincronització
+│   │   ├── useShowMore.js            # Llistes llargues: les primeres 60 i «Mostrar més» (amb ShowMore de UI.jsx)
 │   │   ├── usePlanDelivery.js        # Un pla passa a actiu quan s'envia (o ho ofereix en baixar-lo)
 │   │   ├── useOpenFocused.js         # Obre l'element triat a Ctrl+K en arribar a la vista
 │   │   ├── useKeyboardForm.js        # Navegacio de caselles tipus full de calcul
@@ -93,7 +94,10 @@ nutripolo-app/
 │   ├── services/                     # Serveis de negoci
 │   │   ├── backupPolicy.js           # Regles de les còpies: recomptes, caiguda brusca, fitxers de Drive (pur, amb tests)
 │   │   ├── driveBackupService.js     # Còpia a Google Drive (pujar, llistar, restaurar)
-│   │   ├── dailyWork.js              # Cites per tancar i pròxima cita (pur, amb tests)
+│   │   ├── clientBrief.js            # Resum per a l'editor de plans (pur, amb tests)
+│   │   ├── clientExport.js           # Còpia de les dades d'un pacient (pur, amb tests)
+│   │   ├── clientList.js             # Ordre del llistat de clients (pur, amb tests)
+│   │   ├── dailyWork.js              # Cites per tancar, pròxima cita i solapaments (pur, amb tests)
 │   │   ├── planStatus.js             # Estat dels plans: vigent, activar en enviar (pur, amb tests)
 │   │   ├── search.js                 # Cerca sense accents: foldText, matchesText, foldRange (pur, amb tests)
 │   │   ├── documentService.js        # Upload/open/delete documents via Tauri
@@ -128,6 +132,7 @@ nutripolo-app/
 │   │
 │   ├── App.jsx                       # Component arrel + navegacio per vistes
 │   ├── i18n.js                       # Traduccions ES/CA/EN (fallback per clau a ES)
+│   ├── whatsNew.js                   # Novetats de la versió: finestra de l'app i notes de la release
 │   ├── main.jsx                      # Punt d'entrada React
 │   └── styles.css                    # Variables de tema (paleta clar/fosc) i estils globals
 │
@@ -276,13 +281,16 @@ fn cancel_quit()                                      // el JS es queda obert (c
 - Totes les escriptures a Google (push, esborrat, sync) passen per una sola cua a `googleCalendarService`
 - Escriptures del sync: `updateConsultation(id, data, { sync: true })`; les de l'usuari descarten els camps de sync (`SYNC_FIELDS`) i actualitzen `localUpdatedAt`
 - Esdeveniments creats amb id determinista (`googleEventIdFor`) → mai duplicats
+- Un esdeveniment mogut de calendari conserva l'id i sembla esborrat a l'antic: abans de treure una cita es busca als altres calendaris (`_settleRemoved`) i, si hi és viu, la cita el segueix amb pacient i notes (`_adopt`). Una cita de l'app feta periòdica a Google queda vinculada a la seva repetició (`_relinkSeries`) i les altres s'importen amb el mateix pacient. Una cancel·lació feta aquí guanya sempre a un canvi posterior a Google
+- Avís d'esborrat massiu: «Conservar las citas» marca les que han perdut l'esdeveniment amb `remoteKept` (cap sync les treu ni les puja; la marca marxa si l'esdeveniment torna); «Aceptar borrados» les treu
+- `sentByEvent` recorda per esdeveniment el que ja s'ha enviat i, en reiniciar l'agenda, el pacient triat a mà o a l'app
 - Esborrar: `googleCalendar.deleteConsultation` (tombstone a `gcalPendingDeletes` si no hi ha xarxa o el calendari es de nomes lectura); esborrat a Google → s'esborra si la cita es buida, si no queda `cancelada` + `remoteDeleted`
 - Reactivar una cita (`cancelada` → `programada`) marca `restoreRemote` (`reactivatedSyncFields` a `updateConsultation`): el sync restaura l'esdeveniment en lloc de prendre'l per un esborrat; en un calendari on no es pot escriure i ja esborrat a Google, passa a ser local
 - Errors del backend: `"<op> failed (<status>) [<reason>]: <msg>"`; es reintenten xarxa, 5xx, 429 i 403 de rate limit
 - Pacient de cada cita importada (tots els calendaris de consultes, propi i de clíniques): `_resolvePatient` / `_rematch` amb `matchPatient` (`fuzzyMatcher.js`), clients indexats un cop per sync (`clientIndex`). Ordre: correu dels convidats o correu/telèfon de la descripció (telèfons sense espais ni +34) → nom exacte únic → difús. S'assigna sol (`matchStatus: 'exact'`, `matchedBy: 'system'`, `matchedVia`, `matchedAt`, `matchScore`) només per contacte o nom exacte únic i si l'organitzador és el mateix calendari (`organizer_self` o `organizer` = id del calendari): una invitació d'algú altre (Google les afegeix soles) només es proposa (`pending-confirm`); un nom repetit o un contacte compartit → suggeriment `pending`; difús ≥ 0,92 → `pending-confirm` sense `clienteId`; res → suggeriment sense candidats (crear fitxa, prerrellenada amb `displayName`, `contactEmail`, `contactPhone`). Un nom que coincideix però amb un telèfon o correu que contradiu el de la fitxa mai s'assigna ni es confirma amb un clic: queda `pending` amb `contactMismatch`
 - Un suggeriment per pacient i calendari (`normalizedName` i contacte: `pickSuggestion` separa dues persones amb el mateix nom i telèfon o correu diferents), amb `consultationIds`; una invitació d'algú altre (`external`) mai s'ajunta amb un suggeriment del calendari ni omple el contacte de la fitxa nova, porta avís (`ExternalWarning`), no entra a «Confirmar tot» i descartar-la no silencia les cites pròpies (`isDismissed`); els noms descartats no tornen, tret que el contacte sigui un altre. Soroll (`NOISE_TITLES`: bloqueig, dinar, personal…, sense títol, "Consulta" sola, tot el dia sense coincidència segura) no genera res
-- No es torna a avaluar mai: cita amb `clienteId`, decisió de l'usuari (`matchedBy: 'user'`, `manual`, `exact`, `dismissed`) ni esdeveniment creat per l'app (`nutripolo_id`). Les importades sense pacient ni suggeriment viu s'omplen al sync següent; si Google canvia el títol, es refà. `eventToConsultation` no porta `clienteId`, així un canvi remot mai esborra un vincle
-- Nom del títol (`extractPatientName`): de les parts al voltant d'un guió amb espai o de dos punts es queda la primera que no és només una etiqueta de tipus (`TYPE_TOKENS`: nutrició, valoració, online, 1a visita…), perquè «Nutrición - X» no agrupi pacients diferents. Un contacte que apunta a una fitxa amb un nom diferent al títol (`nameFits`) només es proposa. `ignoreEmails`: tots els calendaris, el compte de Google (`userEmail`) i `config.email`
+- No es torna a avaluar mai: cita amb `clienteId`, decisió de l'usuari (`matchedBy: 'user'`, `manual`, `exact`, `dismissed`) ni la creada en aquesta instal·lació (`nutripolo_id` = el seu id). Les importades sense pacient ni suggeriment viu s'omplen al sync següent; si Google canvia el títol, es refà. `eventToConsultation` no porta `clienteId`, així un canvi remot mai esborra un vincle
+- Nom del títol (`extractPatientName`): de les parts al voltant d'un guió amb espai o de dos punts es queda la primera que no és només una etiqueta de tipus (`TYPE_TOKENS`: nutrició, valoració, online, 1a visita…), perquè «Nutrición - X» no agrupi pacients diferents; també treu les paraules de cita enganxades al nom («Cita con X», «X online»: `EDGE_TOKENS`, mai les que poden ser cognom). Un contacte que apunta a una fitxa amb un nom diferent al títol (`nameFits`) només es proposa. `ignoreEmails`: tots els calendaris, el compte de Google (`userEmail`) i `config.email`
 - Ubicació per calendari (`calendars[].locationId`, Ajustos): les cites importades la prenen (`eventToConsultation`) i en triar-la s'omplen les que no en tenen. Una cita `cancelada` aquí en un calendari on no es pot escriure no torna a `programada` per un canvi a Google
 - Notes per al client: no van a Google tret que `googleCalendar.syncNotes` (desactivat per defecte) i mai a calendaris de clínica (`notesGoToGoogle`); si no van, el PATCH no porta descripció (`keep_remote_description`) i el pull no les sobreescriu
 - Recordatoris automàtics: les cites de calendaris desactualitzats (sync fallit, desconnectat, sense sync la darrera hora, guarda d'esborrat massiu: `staleCalendarIds`) no s'envien soles; avís un cop, i mentrestant compten com a pendents a l'indicador d'Inici (`staleCalendars` al store, no es desa). La sessió de Google caducada s'avisa un cop, també en obrir l'app (`notifyReauth`)
@@ -292,6 +300,7 @@ fn cancel_quit()                                      // el JS es queda obert (c
 - Configuracio a `config.reminders` (valors per defecte a `DEFAULT_REMINDER_CONFIG`)
 - Estat per consulta a `consultation.reminders.{email|whatsapp}` = `{ status, at, slot, attempts?, error? }`; `slot` = `fecha + 'T' + hora` (reprogramar torna a activar el recordatori)
 - Preferencies del client: `client.recordatorios.{email|whatsapp}` (opt-out) i `client.idioma`
+- Hores de silenci: si duren fins que ja seria massa tard (primera cita del dia amb poca antelació), el recordatori surt el vespre abans (`reminderOpensAt`)
 - Email automatic per SMTP des de `useBackgroundJobs` (cada 5 min, nomes amb l'app en marxa); WhatsApp semiautomatic via wa.me
 - Ressenya de Google despres de la consulta: `config.reviewRequests` (defectes a `DEFAULT_REVIEW_CONFIG`): primera visita / seguiment (per historial del client), enllac i interruptor per ubicacio (`locations[id]`, si no `defaultUrl`), `delayHours` despres del final. Estat a `consultation.reviewRequest.{email|whatsapp}`; nomes un cop per client (`already_asked`); opt-out a `client.recordatorios.review`
 - Segon pla: en tancar la finestra l'app queda a la safata (`config.closeToTray`) i pot arrencar amb Windows amagada (`--hidden`); instancia unica (tauri-plugin-single-instance). Amb xifratge cal desbloquejar abans que s'envii res
@@ -333,6 +342,7 @@ fn cancel_quit()                                      // el JS es queda obert (c
 
 ### Catàleg d'aliments (pestanya Alimentos de Planes)
 - Planes té tres pestanyes (`plansSection` al store, no es desa): Planes, Alimentos i Recetas (receptari de la web; en prémer una recepta s'obre al navegador). La paleta (Ctrl+K) porta directament a cada pestanya
+- Per a les releases el genera `.github/workflows/catalog.yml` (mensual, en canviar `scripts/catalog` a main o a mà) i `release.yml` en baixa l'últim; si no n'hi ha, el genera allà mateix. `scripts/catalog/check.mjs` atura la release si hi falta més d'un 5 %
 - El genera `node scripts/catalog/import-mercadona.mjs` a `public/catalog/` (`foods.json` + `images/<id>.jpg`, fora de git); s'empaqueta amb l'app i es llegeix amb `fetch('/catalog/foods.json')` (`foodCatalog.js`). No passa pel store ni per les còpies de seguretat
 - Llista curta a `scripts/catalog/basics.json`: ~290 bàsics, cadascun amb un producte de Mercadona (`id`), el nom genèric (`basico`) i, si cal, l'aliment genèric de BEDCA (`bedca`, `aprox`)
 - Nutrició per 100 g: Open Food Facts per EAN; si no hi és o no quadra (control Atwater), BEDCA. `nutricion.fuente` / `nutricion.control` (`ok`, `revisar`, `incompleto`, `sin_datos`)

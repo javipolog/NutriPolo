@@ -1,13 +1,15 @@
 import React, { useEffect, useState, useRef, useCallback } from 'react';
 import { invoke } from '@tauri-apps/api/tauri';
 import { listen } from '@tauri-apps/api/event';
-import { Home, Calendar, Users, ClipboardList, Receipt, Package, BookOpen, Settings, Copy, Search, ChevronLeft, ChevronRight, AlertTriangle, X, Download, RefreshCw } from 'lucide-react';
+import { Home, Calendar, Users, ClipboardList, Receipt, Package, BookOpen, Settings, Copy, Search, ChevronLeft, ChevronRight, AlertTriangle, X, Download, RefreshCw, Sparkles } from 'lucide-react';
 import { Spinner, ToastProvider, ErrorBoundary, Modal, Button, ConfirmModal, useToast, useConfirm, useDialogA11y, hasOpenDialog, hasUnsavedWork } from './components/UI';
 import { CommandPalette } from './components/CommandPalette';
 import { UnlockScreen } from './components/UnlockScreen';
 import { LoadErrorScreen } from './components/LoadErrorScreen';
 import useStore, { flushAllPending, getLoadFailure, syncGoogleSecrets } from './stores/store';
 import { useT } from './i18n';
+import { WHATS_NEW } from './whatsNew';
+import { version as APP_VERSION } from '../package.json';
 import { useBackgroundJobs } from './hooks/useBackgroundJobs';
 import { useNow } from './hooks/useNow';
 import { countPendingReminders } from './components/RemindersPanel';
@@ -15,7 +17,7 @@ import { countPendingReminders } from './components/RemindersPanel';
 // ============================================
 // WHAT'S NEW MODAL
 // ============================================
-const APP_VERSION = '1.21.0';
+const WHATS_NEW_ICONS = { whats_new_invoice: Receipt, whats_new_copy: Copy };
 
 const WhatsNewModal = () => {
   const [open, setOpen] = useState(false);
@@ -36,10 +38,7 @@ const WhatsNewModal = () => {
   return (
     <Modal open={open} onClose={handleClose} title={t.whats_new_title.replace('{version}', APP_VERSION)} size="sm">
       <div className="space-y-4">
-        {[
-          [Receipt, 'whats_new_invoice'],
-          [Copy, 'whats_new_copy'],
-        ].map(([Icon, key]) => (
+        {WHATS_NEW.map(key => [WHATS_NEW_ICONS[key] || Sparkles, key]).map(([Icon, key]) => (
           <div key={key} className="flex items-start gap-3 p-3 bg-wellness-50 border border-wellness-200 rounded-soft">
             <Icon size={20} className="text-wellness-500 mt-0.5 shrink-0" />
             <div>
@@ -127,7 +126,7 @@ const UpdateChecker = () => {
               {t.update_ready.replace('{version}', update.version)}
             </p>
             {update.body && (
-              <p className="text-xs text-sage-500 mt-1">{update.body}</p>
+              <p className="text-xs text-sage-500 mt-1 whitespace-pre-line">{update.body}</p>
             )}
           </div>
           <button onClick={() => setDismissed(true)} aria-label={t.close} className="text-sage-400 hover:text-sage-600 p-0.5">

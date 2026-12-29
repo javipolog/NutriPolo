@@ -36,6 +36,7 @@ const MERCADONA_DELAY_MS = 300;
 const OFF_DELAY_MS = 700; // OFF allows 100 product reads per minute
 const MAX_ATTEMPTS = 5;
 const RETRY_BASE_S = 30;
+const NETWORK_RETRY_S = 5;
 
 const BEDCA_API = 'https://www.bedca.net/bdpub/procquery.php';
 const BEDCA_DELAY_MS = 400;
@@ -75,10 +76,18 @@ const useSelection = args.includes('--selection') || onlySubcategories !== null;
 const allBrands = args.includes('--all-brands');
 const allFormats = args.includes('--all-formats');
 
-// Waits and retries when the API says we're going too fast (429) or is briefly down
-async function politeFetch(url, headers) {
+// Waits and retries when the API says we're going too fast (429), is briefly
+// down or the connection drops
+async function politeFetch(url, { headers, ...options } = {}) {
   for (let attempt = 1; ; attempt++) {
-    const res = await fetch(url, { headers: { 'User-Agent': USER_AGENT, ...headers } });
+    let res;
+    try {
+      res = await fetch(url, { ...options, headers: { 'User-Agent': USER_AGENT, ...headers } });
+    } catch (e) {
+      if (attempt === MAX_ATTEMPTS) throw e;
+      await sleep(NETWORK_RETRY_S * attempt * 1000);
+      continue;
+    }
     if (![429, 502, 503, 504].includes(res.status) || attempt === MAX_ATTEMPTS) return res;
     const retryAfter = Number(res.headers.get('retry-after'));
     const waitS = retryAfter > 0 ? retryAfter : RETRY_BASE_S * attempt;
@@ -91,7 +100,7 @@ async function cachedJson(file, url, delayMs) {
   const p = path.join(CACHE, file);
   if (await exists(p)) return JSON.parse(await readFile(p, 'utf8'));
   await sleep(delayMs);
-  const res = await politeFetch(url, { Accept: 'application/json' });
+  const res = await politeFetch(url, { headers: { Accept: 'application/json' } });
   if (res.status === 404) {
     await writeFile(p, 'null');
     return null;
@@ -105,7 +114,7 @@ async function cachedJson(file, url, delayMs) {
 async function downloadImage(url, dest) {
   if (await exists(dest)) return;
   await sleep(MERCADONA_DELAY_MS);
-  const res = await politeFetch(url, {});
+  const res = await politeFetch(url);
   if (!res.ok) throw new Error(`${res.status} ${url}`);
   await writeFile(dest, Buffer.from(await res.arrayBuffer()));
 }
@@ -124,9 +133,9 @@ async function fetchBedca(id) {
     xml = await readFile(p, 'utf8');
   } else {
     await sleep(BEDCA_DELAY_MS);
-    const res = await fetch(BEDCA_API, {
+    const res = await politeFetch(BEDCA_API, {
       method: 'POST',
-      headers: { 'Content-Type': 'text/xml', 'User-Agent': USER_AGENT },
+      headers: { 'Content-Type': 'text/xml' },
       body: bedcaQuery(id),
     });
     if (!res.ok) throw new Error(`${res.status} BEDCA ${id}`);
@@ -404,7 +413,7 @@ ${top.name}`);
   console.log(`  nutrición incompleta:  ${by(f => f.nutricion.control === 'incompleto')}`);
   console.log(`  sin datos nutricionales: ${by(f => f.nutricion.control === 'sin_datos')}`);
   console.log(`Descartados por ser de otra marca: ${skipped.otraMarca} · por selection.json: ${skipped.excluido}`);
-  if (skipped.error.length) console.log(`Errores: ${skipped.error.length}`, skipped.error.slice(0, 5));
+  if (skipped.error.length) console.log(`Errores: ${skipped.error.length}`, skipped.error);
 }
 
 main().catch(e => {

@@ -43,6 +43,25 @@ const TYPE_TOKENS = new Set([
   'mensual', 'inicial', 'de', 'del', 'la', 'el', 'y',
 ]);
 
+// Words of the appointment that may be stuck to the name with no dash ("Ana
+// Ruiz online"). Only the ones that are never a surname ("Bono", "Nuevo").
+const EDGE_TOKENS = new Set([
+  'consulta', 'cita', 'revision', 'seguimiento', 'primera', 'visita', '1a', '1ª', 'nutricion', 'nutricional',
+  'valoracion', 'online', 'videollamada', 'presencial', 'telefonica', 'llamada', 'sesion', 'con', 'para',
+]);
+
+/** "con Ana Ruiz", "Ana Ruiz seguimiento online" → "Ana Ruiz". `afterLabel`: something like "Consulta" was just taken off. */
+function trimEdgeWords(name, afterLabel) {
+  const words = name.split(/\s+/).filter(Boolean);
+  const isEdge = (w) => EDGE_TOKENS.has(normalize(w));
+  while (words.length > 1 && isEdge(words[words.length - 1])) words.pop();
+  let label = afterLabel;
+  while (words.length > 1 && isEdge(words[0])) { words.shift(); label = true; }
+  // "Consulta de Ana", but not the surname in "Consulta De la Cruz"
+  if (label && words.length > 1 && normalize(words[0]) === 'de' && !['la', 'las', 'los'].includes(normalize(words[1]))) words.shift();
+  return words.join(' ');
+}
+
 /** Whether `part` is only an appointment-type label ("Nutrición", "1ª visita online", "10:30"). */
 function isTypeLabel(part) {
   const tokens = normalize(part).replace(/[^\p{L}\p{N}ª ]/gu, ' ').split(/\s+/).filter(Boolean);
@@ -58,6 +77,7 @@ function isTypeLabel(part) {
  *   "María García 11:00 sala 3"         → "María García"
  *   "Cita: Juan López - 1ª visita"      → "Juan López"
  *   "Revisión - Ana Ruiz"               → "Ana Ruiz"
+ *   "Cita con Ana Ruiz", "Ana Ruiz online" → "Ana Ruiz"
  */
 export function extractPatientName(summary) {
   if (!summary) return '';
@@ -65,6 +85,7 @@ export function extractPatientName(summary) {
 
   // Strip leading appointment-type prefix (e.g. "Consulta -", "Cita:", "Seguimiento Ana")
   s = s.replace(/^(consulta|cita|revisión|revision|seguimiento|urgencia|primera\s*visita)(\s*(?:-|–|:)\s*|\s+)/i, '');
+  const labelled = s !== summary;
 
   // Strip parenthetical notes (e.g. "(seguimiento)", "(sala 3)")
   s = s.replace(/\([^)]*\)/g, '');
@@ -95,7 +116,7 @@ export function extractPatientName(summary) {
   // Strip trailing digits and punctuation (cleans up residue after currency strip)
   s = s.replace(/[\d.,:;!?]+$/g, '');
 
-  return s.replace(/\s+/g, ' ').trim();
+  return trimEdgeWords(s, labelled);
 }
 
 // ── Levenshtein distance (single-row DP, O(n×m) time, O(n) space) ─────────────

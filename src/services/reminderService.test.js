@@ -46,6 +46,28 @@ describe('reminder window', () => {
   });
 });
 
+describe('first appointment of the day with little lead', () => {
+  const early = consult({ fecha: '2026-10-15', hora: '08:30' });
+  const at = (h, m, day = 14, hours = 3, quiet = {}) => reminderState({
+    consultation: early, client, channel: 'email', now: new Date(2026, 9, day, h, m).getTime(),
+    config: { ...config, reminders: { email: { enabled: true, leadHours: hours }, quietHours: quiet } },
+  });
+  it('goes out the evening before instead of never', () => {
+    expect(at(18, 0)).toBe('upcoming');
+    expect(at(19, 30)).toBe('due');
+    expect(at(19, 30, 14, 12)).toBe('due');
+  });
+  it('waits for its time without quiet hours', () => {
+    expect(at(19, 30, 14, 3, { enabled: false })).toBe('upcoming');
+    expect(at(5, 45, 15, 3, { enabled: false })).toBe('due');
+  });
+  it('is not brought forward when the morning is enough', () => {
+    const noon = { ...early, hora: '12:00' };
+    expect(reminderState({ consultation: noon, client, channel: 'email', now: new Date(2026, 9, 14, 20, 0).getTime(),
+      config: { ...config, reminders: { email: { enabled: true, leadHours: 3 } } } })).toBe('upcoming');
+  });
+});
+
 describe('reminder records', () => {
   it('reports the stored status for the same slot', () => {
     const c = consult();

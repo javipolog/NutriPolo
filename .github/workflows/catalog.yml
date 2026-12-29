@@ -1,0 +1,44 @@
+name: Food catalog
+
+# Builds the food catalog (kept out of git) apart from the releases: asking the
+# shop and Open Food Facts for ~290 foods takes some 25 minutes. The release
+# picks up the last one built here.
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '0 4 1 * *'
+  push:
+    branches: [main]
+    paths:
+      - 'scripts/catalog/**'
+      - '.github/workflows/catalog.yml'
+
+concurrency:
+  group: catalog
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Import foods
+        run: node scripts/catalog/import-mercadona.mjs
+
+      - name: Check the catalog
+        run: node scripts/catalog/check.mjs
+
+      # 90 days is the most GitHub keeps an artifact: the monthly run renews it
+      - uses: actions/upload-artifact@v4
+        with:
+          name: food-catalog
+          path: public/catalog
+          retention-days: 90
+          if-no-files-found: error

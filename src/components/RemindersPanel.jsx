@@ -110,13 +110,13 @@ const ChannelCell = ({ entry, autoEmail, busy, onSend, sendLabels, t }) => {
         <button
           onClick={onSend}
           disabled={busy}
-          className={`p-1 rounded-button transition-colors disabled:opacity-50 ${
+          className={`p-2 -my-1 rounded-button transition-colors disabled:opacity-50 ${
             DONE.has(entry.state) ? 'text-sage-400 hover:text-sage-700 hover:bg-sage-100' : 'text-wellness-600 hover:bg-wellness-50'
           }`}
           title={DONE.has(entry.state) ? t.reminders_resend : sendLabel}
           aria-label={sendLabel}
         >
-          {busy ? <Loader2 size={13} className="animate-spin" /> : <ArrowRight size={13} />}
+          {busy ? <Loader2 size={15} className="animate-spin" /> : <ArrowRight size={15} />}
         </button>
       )}
     </div>

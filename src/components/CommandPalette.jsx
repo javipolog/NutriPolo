@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
+import React, { useState, useEffect, useLayoutEffect, useRef, useMemo, useCallback } from 'react';
 import { clientMatcher, matchesText, foldRange } from '../services/search';
 import { Search, Home, Calendar, Users, ClipboardList, Apple, BookOpen, Receipt, Package, Settings, ArrowRight, Leaf, X, RefreshCw, Inbox } from 'lucide-react';
 import useStore, { formatCurrency, formatDateShort } from '../stores/store';
@@ -81,11 +81,12 @@ export const CommandPalette = ({ open, onClose }) => {
       : []),
   ], [t, config.googleCalendar?.connected, inboxDescription]);
 
-  useEffect(() => {
+  // Before painting: what is typed right after Ctrl+K must not be lost
+  useLayoutEffect(() => {
     if (open) {
       setQuery('');
       setActiveIdx(0);
-      setTimeout(() => inputRef.current?.focus(), 50);
+      inputRef.current?.focus();
     }
   }, [open]);
 
