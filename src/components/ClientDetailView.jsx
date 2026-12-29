@@ -8,6 +8,7 @@ import { GOALS, DIET_RESTRICTIONS, ACTIVITY_LEVELS, optionLabel } from '../clien
 import { ClientModal } from './ClientModal';
 import { ConsultationModal } from './ConsultationModal';
 import { InvoiceModal } from './InvoiceModal';
+import { invoiceStatus } from '../services/invoicing';
 import { PlanEditorModal } from './NutritionPlanEditor';
 import { MeasurementChart } from './MeasurementChart';
 import { InterviewTab } from './client/InterviewTab';
@@ -364,7 +365,7 @@ export const ClientDetailView = ({ clientId, onBack }) => {
             {invoices.length === 0 ? (
               <p className="text-center text-sage-400 py-12">{t.no_invoices}</p>
             ) : (
-              [...invoices].sort((a, b) => b.fecha.localeCompare(a.fecha)).map(inv => (
+              [...invoices].sort((a, b) => (b.fecha || '').localeCompare(a.fecha || '')).map(inv => (
                 <div key={inv.id} {...clickableProps(() => setOpenInvoice(inv))} className="bg-white border border-sage-200 rounded-soft p-4 flex items-center gap-4 cursor-pointer hover:bg-sage-50">
                   <div className="flex-1">
                     <p className="text-sm font-medium text-sage-800">{inv.numero || t.invoice_status_draft}</p>
@@ -374,8 +375,7 @@ export const ClientDetailView = ({ clientId, onBack }) => {
                     </p>
                   </div>
                   <p className="tabular-nums font-semibold text-sage-800">{formatCurrency(inv.total ?? inv.importe ?? 0)}</p>
-                  {/* StatusBadge calls a pending invoice "emitida" */}
-                  <StatusBadge status={!inv.emitidaAt ? 'borrador' : inv.estado === 'pendiente' ? 'emitida' : inv.estado} />
+                  <StatusBadge status={invoiceStatus(inv)} />
                 </div>
               ))
             )}

@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { invoke } from '@tauri-apps/api/tauri';
 import { AlertTriangle, History, RotateCcw, FilePlus, Loader2 } from 'lucide-react';
-import useStore, { clearLoadFailure, flushAllPending, STORE_KEYS } from '../stores/store';
+import useStore, { restartStorage, flushAllPending, STORE_KEYS } from '../stores/store';
 import { useConfirm } from './UI';
 
 const BACKUP_ERRORS = {
@@ -53,7 +53,7 @@ export const LoadErrorScreen = ({ failure, onResolved }) => {
       // The store is saved in parts: all of them are set aside (renamed, not
       // deleted), so the restored data never mixes with what was there.
       for (const key of STORE_KEYS) await invoke('quarantine_data', { key });
-      clearLoadFailure();
+      restartStorage();
       if (backup) await applyBackup(backup, { safety: false });
       else useStore.setState({});   // persist the empty state
       if (!(await flushAllPending())) throw new Error('No se han podido guardar los datos. Comprueba que hay espacio en el disco.');

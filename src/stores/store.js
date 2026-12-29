@@ -9,7 +9,7 @@ import RECETAS_PLANIFICACIONES from '../data/recetasPlanificaciones.json';
 import RECETAS_V15_A_NUEVAS from '../data/recetasPlanificacionesV15.json';
 import {
   isIssued, isCorrective, issuerSnapshot, recipientSnapshot, nextInvoiceNumber, issueProblems, issueFields,
-  correctiveDraft, cancelsInFull, billedConsultationIds, PAYMENT_FIELDS, SERIES,
+  correctiveDraft, correctivesOf, cancelsInFull, billedConsultationIds, PAYMENT_FIELDS, SERIES,
 } from '../services/invoicing.js';
 
 // ============================================
@@ -17,6 +17,7 @@ import {
 // ============================================
 const writeQueue = {};
 const writeTimers = {};
+const inFlight = new Set();   // writes on their way to the disk
 const RETRY_DELAY_MS = 5000;
 
 // Outside Tauri (plain `npm run dev` in a browser) there is no IPC bridge;
@@ -29,28 +30,50 @@ const isTauri = () => typeof window !== 'undefined' && typeof window.__TAURI_IPC
 // state never overwrites the real data on disk.
 let loadFailure = null;
 export const getLoadFailure = () => loadFailure;
-export function clearLoadFailure() { loadFailure = null; }
+
+/**
+ * Start saving from zero after the files on disk were set aside (load error
+ * screen): the failed load is over and every file is written again with the
+ * next change. Clearing only the failure is not enough: a main file that
+ * could not be parsed never finished loading, so nothing would be saved.
+ * Call it right before putting the data to keep in the state.
+ */
+export function restartStorage() {
+  loadFailure = null;
+  for (const key of STORE_KEYS) {
+    clearTimeout(writeTimers[key]);
+    delete writeTimers[key];
+    delete writeQueue[key];
+    delete lastDeps[key];
+  }
+  splitReady = false;
+  partsWritten.clear();
+  loadDone = true;
+  storeLoaded = true;
+}
 
 function reportSaveError(error) {
   const current = useStore.getState().saveError;
   if (current !== error) useStore.setState({ saveError: error });
 }
 
+/** Write a queued value. Resolves to false if it could not be written (it is retried). */
 function flushWrite(name) {
   const queued = writeQueue[name];
-  if (queued === undefined) return Promise.resolve();
+  if (queued === undefined) return Promise.resolve(true);
   delete writeQueue[name];
   // Serialized here, once per write, not on every state change (see setItem).
   const value = typeof queued === 'string' ? queued : JSON.stringify(queued);
   if (!isTauri()) {
     try { localStorage.setItem(name, value); } catch {}
     partWritten(name);
-    return Promise.resolve();
+    return Promise.resolve(true);
   }
-  return invoke('save_data', { key: name, value })
+  const write = invoke('save_data', { key: name, value })
     .then(() => {
       partWritten(name);
       if (useStore.getState().saveError) reportSaveError(null);
+      return true;
     })
     .catch((err) => {
       // Keep the value queued (unless a newer one arrived) and retry.
@@ -58,7 +81,10 @@ function flushWrite(name) {
       clearTimeout(writeTimers[name]);
       writeTimers[name] = setTimeout(() => flushWrite(name), RETRY_DELAY_MS);
       reportSaveError(String(err || 'save_failed'));
+      return false;
     });
+  inFlight.add(write);
+  return write.finally(() => inFlight.delete(write));
 }
 
 async function loadRaw(name) {
@@ -338,13 +364,22 @@ const tauriStorage = {
  * failed (it stays queued and is retried).
  */
 export async function flushAllPending() {
-  const names = new Set([...Object.keys(writeTimers), ...Object.keys(writeQueue)]);
-  await Promise.all([...names].map(name => {
-    clearTimeout(writeTimers[name]);
-    delete writeTimers[name];
-    return flushWrite(name);
-  }));
-  return Object.keys(writeQueue).length === 0;
+  // More than one round: writing the last part queues the main file again
+  // (see partWritten), and that is not a failure.
+  for (let round = 0; round < 5; round++) {
+    const names = Object.keys(writeQueue);
+    if (names.length === 0 && inFlight.size === 0) return true;
+    const results = await Promise.all([
+      ...inFlight,
+      ...names.map(name => {
+        clearTimeout(writeTimers[name]);
+        delete writeTimers[name];
+        return flushWrite(name);
+      }),
+    ]);
+    if (results.includes(false)) return false;
+  }
+  return Object.keys(writeQueue).length === 0 && inFlight.size === 0;
 }
 
 if (typeof window !== 'undefined') {
@@ -473,6 +508,10 @@ export function inferCalendarPurpose(cal) {
 // ============================================
 // INVOICE TOTALS COMPUTATION
 // ============================================
+// Half a cent away from zero, so a corrective invoice (negative) rounds
+// exactly like the one it cancels: Math.round(-682.5) is -682, not -683.
+const roundCents = (n) => Math.sign(n) * Math.round(Math.abs(n)) || 0;
+
 export function computeInvoiceTotals(items = [], ivaPct = 0, irpfPct = 0) {
   // All arithmetic in integer cents to avoid IEEE-754 drift when
   // summing many line items with 21% IVA. ivaPct and irpfPct are
@@ -482,10 +521,10 @@ export function computeInvoiceTotals(items = [], ivaPct = 0, irpfPct = 0) {
   const baseCents = items.reduce((sum, item) => {
     const qty = Number(item.cantidad) || 0;
     const price = Number(item.precioUnitario) || 0;
-    return sum + Math.round(qty * price * 100);
+    return sum + roundCents(qty * price * 100);
   }, 0);
-  const ivaCents  = Math.round(baseCents * iva  / 100);
-  const irpfCents = Math.round(baseCents * irpf / 100);
+  const ivaCents  = roundCents(baseCents * iva  / 100);
+  const irpfCents = roundCents(baseCents * irpf / 100);
   const totalCents = baseCents + ivaCents - irpfCents;
   return {
     baseImponible: baseCents  / 100,
@@ -1304,8 +1343,10 @@ function backupCollections(s) {
  * State patch that replaces the data with a backup's (`d` from readBackup).
  * Two things are kept from the current data, because they already happened
  * outside the app:
- *  - invoices issued after the backup (dropping them would hand their
- *    numbers out again), counted in `keptInvoices`;
+ *  - issued invoices: the ones that are not in the backup (dropping them
+ *    would hand their numbers out again) and, for the ones that are, how they
+ *    are now (issued since, cancelled by a corrective one, paid). Counted in
+ *    `keptInvoices`;
  *  - the reminder / review-request status of each consultation (or the
  *    next tick would send them again), and the one kept for events waiting
  *    to be imported again after an agenda reset (`sentByEvent`).
@@ -1315,7 +1356,15 @@ function backupCollections(s) {
  * The undo history belongs to the replaced data, so it is cleared.
  */
 export function restoredState(d, current) {
-  const backupInvoices = d.invoices || [];
+  const issuedNow = new Map((current.invoices || []).filter(isIssued).map(i => [i.id, i]));
+  let updatedInvoices = 0;
+  const backupInvoices = (d.invoices || []).map(i => {
+    const now = issuedNow.get(i.id);
+    if (!now) return i;
+    if (!isIssued(i) || PAYMENT_FIELDS.some(k => (i[k] || '') !== (now[k] || ''))
+      || (i.rectificadaPor || []).length !== (now.rectificadaPor || []).length) updatedInvoices++;
+    return now;
+  });
   const ids = new Set(backupInvoices.map(i => i.id));
   const numbers = new Set(backupInvoices.map(i => i.numero).filter(Boolean));
   const newerInvoices = (current.invoices || []).filter(i => !ids.has(i.id) && !(i.numero && numbers.has(i.numero)));
@@ -1325,7 +1374,7 @@ export function restoredState(d, current) {
     return now ? { ...c, reminders: now.reminders ?? c.reminders, reviewRequest: now.reviewRequest ?? c.reviewRequest } : c;
   });
   return {
-    keptInvoices: newerInvoices.length,
+    keptInvoices: newerInvoices.length + updatedInvoices,
     patch: restoredPatch(d, current, { invoices: [...backupInvoices, ...newerInvoices], consultations }),
   };
 }
@@ -2181,11 +2230,16 @@ const useStore = create(
         const draft = s.invoices.find(i => i.id === id);
         if (!draft) return { ok: false, problems: [{ code: 'not_found' }] };
         if (isIssued(draft)) return { ok: true, invoice: draft };
-        const client = s.clients.find(c => c.id === draft.clienteId);
-        const problems = issueProblems(draft, client, s.config, s.invoices);
+        const original = isCorrective(draft) ? s.invoices.find(i => i.id === draft.rectificaA) : null;
+        // A corrective invoice can be needed after the client's record was
+        // deleted: it goes to whom the original went to
+        const client = s.clients.find(c => c.id === draft.clienteId) || original?.destinatario;
+        // Totals again: the draft may have been saved by an older version
+        const toIssue = { ...draft, ...invoiceTotalsFields(draft) };
+        const problems = issueProblems(toIssue, client, s.config, s.invoices, todayISO());
         if (problems.length) return { ok: false, problems };
-        const invoice = { ...draft, ...issueFields(draft, client, s.config, s.invoices, new Date().toISOString()) };
-        const original = isCorrective(invoice) ? s.invoices.find(i => i.id === invoice.rectificaA) : null;
+        const invoice = { ...toIssue, ...issueFields(toIssue, client, s.config, s.invoices, new Date().toISOString()) };
+        const cancelled = original && cancelsInFull([...correctivesOf(original, s.invoices), invoice], original);
         set(st => ({
           invoices: st.invoices.map(i => {
             if (i.id === invoice.id) return invoice;
@@ -2193,8 +2247,9 @@ const useStore = create(
               return {
                 ...i,
                 rectificadaPor: [...(i.rectificadaPor || []), invoice.id],
-                // Cancelled in full: its consultations can be billed again
-                ...(cancelsInFull(invoice, i) ? { estado: 'anulada' } : {}),
+                // Cancelled in full: its consultations can be billed again.
+                // `fechaCobro` still tells whether it had been paid.
+                ...(cancelled ? { estado: 'anulada', fechaCobro: i.estado === 'pagada' ? (i.fechaCobro || i.fecha) : '' } : {}),
               };
             }
             return i;
@@ -2212,13 +2267,14 @@ const useStore = create(
       },
 
       // A draft takes any change; an issued invoice only how and when it was
-      // paid (PAYMENT_FIELDS), and is never set to "anulada" by hand.
+      // paid (PAYMENT_FIELDS), and is never set to or from "anulada" by hand.
       updateInvoice: (id, data) => {
         const existing = get().invoices.find(i => i.id === id);
         if (!existing) return;
         if (!isIssued(existing)) { get().saveInvoiceDraft(data, id); return; }
         const allowed = Object.fromEntries(Object.entries(data).filter(([k]) => PAYMENT_FIELDS.includes(k)));
-        if (allowed.estado === 'anulada' && existing.estado !== 'anulada') delete allowed.estado;
+        if (existing.estado === 'anulada') { delete allowed.estado; delete allowed.fechaCobro; }
+        else if (allowed.estado === 'anulada') delete allowed.estado;
         set(s => ({ invoices: s.invoices.map(i => (i.id === id ? { ...i, ...allowed } : i)) }));
       },
 

@@ -15,7 +15,7 @@ import { useChartTheme } from '../hooks/useChartTheme';
 import { ConsultationModal } from './ConsultationModal';
 import { ClientModal } from './ClientModal';
 import { InvoiceModal } from './InvoiceModal';
-import { billedConsultationIds } from '../services/invoicing';
+import { billedConsultationIds, collectedInvoices, invoiceClientName, invoiceStatus, outstanding } from '../services/invoicing';
 import { PlanEditorModal } from './NutritionPlanEditor';
 import { DriveBackupBanner } from './DriveBackupBanner';
 import { useT, useLocale, plural } from '../i18n';
@@ -435,7 +435,6 @@ const ActivityCharts = ({ consultationsChart, clientsChart, revenueChart }) => {
 
 const RecentInvoices = ({ invoices, clients, onNavigate }) => {
     const t = useT();
-    const clientsById = useMemo(() => new Map(clients.map(c => [c.id, c])), [clients]);
     const recent = [...invoices]
         .sort((a, b) => (b.fecha || '').localeCompare(a.fecha || ''))
         .slice(0, 5);
@@ -474,20 +473,17 @@ const RecentInvoices = ({ invoices, clients, onNavigate }) => {
                             </tr>
                         </thead>
                         <tbody className="divide-y divide-sage-100">
-                            {recent.map(inv => {
-                                const client = clientsById.get(inv.clienteId);
-                                return (
-                                    <tr key={inv.id} className="hover:bg-sage-50 transition-colors">
-                                        <td className="py-3 px-6 font-mono text-sm text-sage-700 whitespace-nowrap">{inv.numero}</td>
-                                        <td className="py-3 px-6 text-sm font-medium text-sage-800">{client?.nombre || '—'}</td>
-                                        <td className="py-3 px-6 text-sm text-sage-500">{formatDate(inv.fecha)}</td>
-                                        <td className="py-3 px-6 text-right tabular-nums font-bold text-sage-900">{formatCurrency(inv.total)}</td>
-                                        <td className="py-3 px-6 text-center">
-                                            <StatusBadge status={inv.estado === 'pendiente' ? 'emitida' : inv.estado} />
-                                        </td>
-                                    </tr>
-                                );
-                            })}
+                            {recent.map(inv => (
+                                <tr key={inv.id} className="hover:bg-sage-50 transition-colors">
+                                    <td className="py-3 px-6 font-mono text-sm text-sage-700 whitespace-nowrap">{inv.numero || '—'}</td>
+                                    <td className="py-3 px-6 text-sm font-medium text-sage-800">{invoiceClientName(inv, clients) || '—'}</td>
+                                    <td className="py-3 px-6 text-sm text-sage-500">{formatDate(inv.fecha)}</td>
+                                    <td className="py-3 px-6 text-right tabular-nums font-bold text-sage-900">{formatCurrency(inv.total)}</td>
+                                    <td className="py-3 px-6 text-center">
+                                        <StatusBadge status={invoiceStatus(inv)} />
+                                    </td>
+                                </tr>
+                            ))}
                         </tbody>
                     </table>
                 </div>
@@ -520,8 +516,9 @@ const RecentActivityFeed = ({ clients, consultations, nutritionPlans, invoices }
             if (p.fechaInicio) all.push({ date: p.fechaInicio, icon: ClipboardList, color: 'info', text: t.activity_plan_created.replace('{name}', p.nombre) });
         });
 
-        invoices.filter(i => i.estado === 'pagada').slice().sort((a, b) => (b.fecha || '').localeCompare(a.fecha || '')).slice(0, 4).forEach(inv => {
-            if (inv.fecha) all.push({ date: inv.fecha, icon: Receipt, color: 'warning', text: t.activity_invoice_paid.replace('{number}', inv.numero).replace('{amount}', formatCurrency(inv.total)) });
+        const paidOn = (i) => i.fechaCobro || i.fecha || '';
+        invoices.filter(i => invoiceStatus(i) === 'pagada').sort((a, b) => paidOn(b).localeCompare(paidOn(a))).slice(0, 4).forEach(inv => {
+            if (paidOn(inv)) all.push({ date: paidOn(inv), icon: Receipt, color: 'warning', text: t.activity_invoice_paid.replace('{number}', inv.numero).replace('{amount}', formatCurrency(inv.total)) });
         });
 
         return all.sort((a, b) => b.date.localeCompare(a.date)).slice(0, 8);
@@ -624,14 +621,8 @@ export const Dashboard = () => {
         nutritionPlans.filter(p => p.estado === 'activo').length
     , [nutritionPlans]);
 
-    // Pending invoices
-    const { pendingTotal, pendingCount } = useMemo(() => {
-        const pending = invoices.filter(i => i.estado === 'pendiente');
-        return {
-            pendingTotal: pending.reduce((s, i) => s + (i.total || i.importe || 0), 0),
-            pendingCount: pending.length,
-        };
-    }, [invoices]);
+    // Issued and not collected yet, less what was corrected
+    const { pendiente: pendingTotal, count: pendingCount } = useMemo(() => outstanding(invoices), [invoices]);
 
     // New clients this month vs previous
     const { newClientsThisMonth, newClientsPrev } = useMemo(() => {
@@ -682,16 +673,17 @@ export const Dashboard = () => {
         }))
     , [clients, last6]);
 
+    const collected = useMemo(() => collectedInvoices(invoices), [invoices]);
     const revenueChart = useMemo(() =>
         last6.map(({ year, month, label }) => {
             const prefix = `${year}-${String(month + 1).padStart(2, '0')}`;
             // "Collected": counted in the month it was paid (fechaCobro), not issued
-            const total = invoices
-                .filter(i => i.estado === 'pagada' && (i.fechaCobro || i.fecha)?.startsWith(prefix))
+            const total = collected
+                .filter(i => (i.fechaCobro || i.fecha)?.startsWith(prefix))
                 .reduce((s, i) => s + (i.total || i.importe || 0), 0);
             return { label, value: total };
         })
-    , [invoices, last6]);
+    , [collected, last6]);
 
     const locations = config?.locations || [];
 

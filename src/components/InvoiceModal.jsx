@@ -46,6 +46,9 @@ export const InvoiceModal = (props) => {
 
 const InvoiceForm = ({ invoice, defaultClientId, onClose, onSwitch }) => {
   const clients = useStore(s => s.clients);
+  // Whom an invoice of a deleted client went to (a corrective draft: its original's)
+  const recipientName = useStore(s => (invoice?.destinatario
+    || s.invoices.find(i => i.id === invoice?.rectificaA)?.destinatario)?.nombre);
   const services = useStore(s => s.services);
   const getUnbilledConsultations = useStore(s => s.getUnbilledConsultations);
   const config = useStore(s => s.config);
@@ -326,8 +329,8 @@ const InvoiceForm = ({ invoice, defaultClientId, onClose, onSwitch }) => {
               {[...clients].sort((a, b) => a.nombre.localeCompare(b.nombre)).map(c => (
                 <option key={c.id} value={c.id}>{c.nombre}</option>
               ))}
-              {issued && !clients.some(c => c.id === form.clienteId) && (
-                <option value={form.clienteId}>{invoice.destinatario?.nombre || '—'}</option>
+              {(issued || corrective) && !clients.some(c => c.id === form.clienteId) && (
+                <option value={form.clienteId}>{recipientName || '—'}</option>
               )}
             </select>
             {errors.clienteId && <p className="text-xs text-danger mt-1">{errors.clienteId}</p>}

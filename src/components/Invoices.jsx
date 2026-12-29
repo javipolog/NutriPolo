@@ -6,7 +6,7 @@ import { useT, plural } from '../i18n';
 import { InvoiceModal, downloadInvoicePdf } from './InvoiceModal';
 import { SendEmailModal } from './SendEmailModal';
 import {
-  isIssued, isCorrective, invoiceClientName, issuedInPeriod, periodTotals, incomeBookCsv, quarterOf, countsInTotals,
+  isIssued, isCorrective, invoiceClientName, issuedInPeriod, periodTotals, incomeBookCsv, quarterOf, countsInTotals, invoiceStatus, outstanding,
 } from '../services/invoicing';
 import { save } from '@tauri-apps/api/dialog';
 import { writeTextFile } from '@tauri-apps/api/fs';
@@ -35,14 +35,12 @@ export const Invoices = () => {
     return [...ys].sort().reverse();
   }, [invoices]);
 
-  const statusOf = (inv) => (!isIssued(inv) ? 'borrador' : inv.estado === 'pendiente' ? 'emitida' : inv.estado);
-
   const filtered = useMemo(() => {
     const q = search.toLowerCase();
     return invoices.filter(inv => {
       if (filterYear !== 'all' && inv.fecha?.slice(0, 4) !== filterYear) return false;
       if (filterYear !== 'all' && filterQuarter && quarterOf(inv.fecha) !== filterQuarter) return false;
-      if (filterEstado !== 'all' && statusOf(inv) !== filterEstado) return false;
+      if (filterEstado !== 'all' && invoiceStatus(inv) !== filterEstado) return false;
       if (q) {
         const name = invoiceClientName(inv, clients).toLowerCase();
         if (!inv.numero?.toLowerCase().includes(q) && !name.includes(q) && !inv.concepto?.toLowerCase().includes(q)) return false;
@@ -56,7 +54,8 @@ export const Invoices = () => {
   }, [invoices, clients, search, filterYear, filterQuarter, filterEstado]);
 
   // Figures of the period: issued invoices only (drafts are not income yet)
-  const totals = useMemo(() => periodTotals(filtered.filter(isIssued)), [filtered]);
+  const totals = useMemo(() => periodTotals(filtered.filter(isIssued), invoices), [filtered, invoices]);
+  const toCollect = useMemo(() => outstanding(filtered, invoices), [filtered, invoices]);
   const drafts = filtered.filter(i => !isIssued(i)).length;
 
   const handleDelete = async (inv) => {
@@ -179,11 +178,13 @@ export const Invoices = () => {
             { label: t.invoices_base, value: totals.base, hint: t.invoices_base_hint },
             { label: t.invoices_irpf_withheld, value: totals.irpf, hint: t.invoices_irpf_hint },
             { label: t.invoices_paid, value: totals.cobrado, tone: 'text-success' },
-            { label: t.invoices_pending, value: totals.total - totals.cobrado, tone: 'text-warning' },
+            { label: t.invoices_pending, value: toCollect.pendiente, tone: 'text-warning',
+              note: toCollect.devolver > 0 ? t.invoices_to_refund.replace('{amount}', formatCurrency(toCollect.devolver)) : null },
           ].map(card => (
             <div key={card.label} title={card.hint} className="bg-white border border-sage-200 rounded-soft p-3 text-center shadow-card">
               <p className="text-xs text-sage-500">{card.label}</p>
               <p className={`text-lg font-bold tabular-nums ${card.tone || 'text-sage-800'}`}>{formatCurrency(card.value)}</p>
+              {card.note && <p className="text-[11px] text-sage-500 tabular-nums">{card.note}</p>}
             </div>
           ))}
         </div>
@@ -237,7 +238,7 @@ export const Invoices = () => {
                       )}
                     </td>
                     <td className="px-4 py-3 text-right tabular-nums font-semibold text-sage-800">{formatCurrency(inv.total ?? inv.importe)}</td>
-                    <td className="px-4 py-3 text-center"><StatusBadge status={statusOf(inv)} /></td>
+                    <td className="px-4 py-3 text-center"><StatusBadge status={invoiceStatus(inv)} /></td>
                     <td className="px-4 py-3">
                       <div className="flex items-center justify-end gap-1">
                         {issued && (

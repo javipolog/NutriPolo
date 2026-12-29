@@ -61,7 +61,9 @@ let running = null;
  * Upload the current data. Today's file is replaced with the latest state;
  * if the data dropped suddenly since the last upload (see looksShrunk), the
  * new state goes to a separate file of that moment for the rest of the day,
- * so the day's good copy stays as it was. Copies older than the kept days
+ * so the day's good copy stays as it was. The same if today's file was not
+ * uploaded by this install (a new computer, or a second one): what it holds
+ * is unknown here, so it is never overwritten. Copies older than the kept days
  * are deleted. Returns { ok, skipped?, reason?, error? }.
  */
 export function uploadDriveBackup() {
@@ -88,7 +90,8 @@ export function uploadDriveBackup() {
       let name = prev.target?.date === today ? prev.target.name : driveFileName(today);
       let target = prev.target?.date === today ? prev.target : null;
       const existing = files.find(f => f.name === name);
-      if (existing && looksShrunk(prev.lastCounts, counts)) {
+      const notOurs = existing && prev.lastFile !== name;
+      if (existing && (notOurs || looksShrunk(prev.lastCounts, counts))) {
         name = driveFileName(today, hhmm());
         target = { date: today, name };
       }
