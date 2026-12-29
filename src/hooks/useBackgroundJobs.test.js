@@ -3,7 +3,9 @@ import { describe, it, expect, vi } from 'vitest';
 vi.mock('@tauri-apps/api/tauri', () => ({ invoke: vi.fn(async () => null) }));
 globalThis.localStorage = { getItem: () => null, setItem: () => {}, removeItem: () => {} };
 
-const { staleCalendarIds } = await import('./useBackgroundJobs');
+const { staleCalendarIds, notifyReauth } = await import('./useBackgroundJobs');
+const { default: useStore } = await import('../stores/store');
+const texts = { gcal_bg_reauth: 'expired', drive_notice_action: 'View' };
 
 const NOW = Date.parse('2026-11-05T10:00:00Z');
 const gc = (extra = {}) => ({
@@ -44,5 +46,31 @@ describe('staleCalendarIds', () => {
 
   it('has nothing to hold without Google calendars', () => {
     expect(ids(staleCalendarIds({ connected: false, calendars: [] }, { now: NOW }))).toEqual([]);
+  });
+});
+
+describe('notifyReauth', () => {
+  const session = (needsReauth) => useStore.setState(s => ({
+    config: { ...s.config, googleCalendar: { ...s.config.googleCalendar, connected: !needsReauth, needsReauth } },
+  }));
+
+  it('says once that the Google session expired, and again if it expires later', () => {
+    const toast = { error: vi.fn() };
+    session(false);
+    notifyReauth(toast, texts);
+    expect(toast.error).not.toHaveBeenCalled();
+
+    session(true);
+    notifyReauth(toast, texts);
+    notifyReauth(toast, texts);
+    expect(toast.error).toHaveBeenCalledTimes(1);
+    toast.error.mock.calls[0][2].onClick();
+    expect(useStore.getState()).toMatchObject({ currentView: 'settings', settingsFocus: 'settings-gcal' });
+
+    session(false);
+    notifyReauth(toast, texts);
+    session(true);
+    notifyReauth(toast, texts);
+    expect(toast.error).toHaveBeenCalledTimes(2);
   });
 });

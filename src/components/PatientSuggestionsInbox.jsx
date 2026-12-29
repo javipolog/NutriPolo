@@ -196,6 +196,16 @@ const SuggestionCard = ({ suggestion, clients, onLink, onCreate, onDismiss }) =>
                 {suggestion.occurrences > 1 ? ` · ${suggestion.occurrences} ${t.suggestion_occurrences}` : ''}
               </p>
             )}
+            {(suggestion.contactPhone || suggestion.contactEmail) && (
+              <p className="text-xs text-sage-500 mt-0.5 truncate">
+                {t.inbox_event_contact}: {[suggestion.contactPhone, suggestion.contactEmail].filter(Boolean).join(' · ')}
+              </p>
+            )}
+            {suggestion.contactMismatch && (
+              <p className="flex items-start gap-1.5 text-xs text-warning-dark mt-1.5">
+                <AlertCircle size={13} className="shrink-0 mt-0.5" aria-hidden="true" /> {t.inbox_contact_mismatch}
+              </p>
+            )}
           </div>
           <button
             onClick={() => onDismiss(suggestion.id)}

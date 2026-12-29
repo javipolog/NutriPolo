@@ -12,6 +12,7 @@ import { invoiceStatus } from '../services/invoicing';
 import { PlanEditorModal } from './NutritionPlanEditor';
 import { MeasurementChart } from './MeasurementChart';
 import { InterviewTab } from './client/InterviewTab';
+import { FoodAlerts } from './client/FoodAlerts';
 import { entrevistaTotals } from '../services/entrevista';
 import { ClientDocuments } from './ClientDocuments';
 import { SendEmailModal } from './SendEmailModal';
@@ -152,6 +153,8 @@ export const ClientDetailView = ({ clientId, onBack }) => {
             </div>
           </div>
         </div>
+
+        <FoodAlerts client={client} className="mt-4 px-3 py-2 rounded-soft border border-danger/20" />
 
         {/* Quick stats */}
         {lastMeasurement && (

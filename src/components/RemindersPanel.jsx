@@ -5,7 +5,7 @@ import useStore, { filterVisibleConsultations, todayISO, localISODate } from '..
 import { useT } from '../i18n';
 import { useNow } from '../hooks/useNow';
 import { useReminderActions } from '../hooks/useReminderActions';
-import { getReminderCandidates, getReminderConfig, buildReminderWhatsApp } from '../services/reminderService';
+import { fromStaleCalendar, getReminderCandidates, getReminderConfig, buildReminderWhatsApp } from '../services/reminderService';
 import { getReviewCandidates, getReviewConfig, buildReviewWhatsApp } from '../services/reviewRequestService';
 
 const STATE_STYLES = {
@@ -45,10 +45,15 @@ function recheckEntry(entry, candidates, extra = {}) {
   return fresh && STILL_PENDING.has(fresh.state) ? fresh : null;
 }
 
-/** Entries that need the user: WhatsApp due, or email due/failed when not auto-sent. */
-const needsUser = (autoEmail) => (e) =>
+/**
+ * Entries that need the user: WhatsApp due, or email due/failed when not
+ * auto-sent. An automatic email is not sent while its calendar is out of date
+ * (`stale`, a Set of ids), so it needs the user too.
+ */
+const needsUser = (autoEmail, stale = new Set()) => (e) =>
   (e.channel === 'whatsapp' && e.state === 'due') ||
-  (e.channel === 'email' && (e.state === 'error' || (e.state === 'due' && !autoEmail)));
+  (e.channel === 'email' && (e.state === 'error'
+    || (e.state === 'due' && (!autoEmail || fromStaleCalendar(e.consultation, stale)))));
 
 /** Number of reminders and review requests that need the user. */
 export function countPendingReminders(state, now = Date.now()) {
@@ -64,7 +69,7 @@ export function countPendingReminders(state, now = Date.now()) {
   const visible = filterVisibleConsultations(consultations, config.googleCalendar)
     .filter(c => c.fecha && c.fecha >= from && c.fecha <= to);
   const reminders = getReminderCandidates({ consultations: visible, clients, config, now })
-    .filter(needsUser(rc.email.auto && smtp));
+    .filter(needsUser(rc.email.auto && smtp, new Set(state.staleCalendars)));
   const reviews = getReviewCandidates({ consultations: visible, history: consultations, clients, config, now })
     .filter(needsUser(getReviewConfig(config).email.auto && smtp));
   return reminders.length + reviews.length;
@@ -212,6 +217,7 @@ export const RemindersPanel = ({ onNavigate }) => {
   const consultations = useStore(s => s.consultations);
   const clients = useStore(s => s.clients);
   const config = useStore(s => s.config);
+  const staleCalendars = useStore(s => s.staleCalendars);
   const t = useT();
   const now = useNow(60000);
   const { sendWhatsApp, sendEmail } = useReminderActions();
@@ -236,8 +242,8 @@ export const RemindersPanel = ({ onNavigate }) => {
   }, [consultations, clients, config, now, horizonHours]);
 
   const dueWhatsApp = rows.flatMap(r => r.channels).filter(e => e.channel === 'whatsapp' && e.state === 'due');
-  const pendingEmails = rows.flatMap(r => r.channels).filter(e =>
-    e.channel === 'email' && (e.state === 'error' || (e.state === 'due' && !autoEmail)));
+  const isPending = needsUser(autoEmail, new Set(staleCalendars));
+  const pendingEmails = rows.flatMap(r => r.channels).filter(e => e.channel === 'email' && isPending(e));
 
   const run = async (key, fn) => {
     setBusyKey(key);

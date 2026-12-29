@@ -1,7 +1,7 @@
 import { useEffect, useRef } from 'react';
 import useStore, { filterVisibleConsultations } from '../stores/store';
 import { googleCalendar, shortGcalError } from '../services/googleCalendarService';
-import { getReminderCandidates, getReminderConfig, isAutoSendable, isQuietTime, reminderState } from '../services/reminderService';
+import { fromStaleCalendar, getReminderCandidates, getReminderConfig, isAutoSendable, isQuietTime, reminderState } from '../services/reminderService';
 import { getReviewCandidates, getReviewConfig, isReviewAutoSendable, reviewState } from '../services/reviewRequestService';
 import { deliverEmailReminder, deliverReviewEmail } from './useReminderActions';
 import { plural, useT } from '../i18n';
@@ -41,6 +41,28 @@ export function notifySuggestions(toast, t, n) {
   });
 }
 
+/**
+ * Google session expired or revoked: said once, until it is connected again.
+ * It does not depend on the effect that ran the sync, which is torn down when
+ * the expired session turns `connected` off; it also covers opening the app
+ * with the session already expired.
+ */
+export function notifyReauth(toast, t) {
+  if (!useStore.getState().config.googleCalendar?.needsReauth) { reauthNotified = false; return; }
+  if (reauthNotified) return;
+  reauthNotified = true;
+  toast.error(t.gcal_bg_reauth, 15000, {
+    label: t.drive_notice_action,
+    onClick: () => useStore.getState().openSettingsAt('settings-gcal'),
+  });
+}
+
+/** Keep the held calendars in the store (reminders badge and panel), only when they change. */
+function setStaleCalendars(stale) {
+  const next = [...stale].sort();
+  if (next.join('\n') !== useStore.getState().staleCalendars.join('\n')) useStore.setState({ staleCalendars: next });
+}
+
 const SYNC_FRESH_MS = 60 * 60 * 1000;
 
 /**
@@ -57,9 +79,6 @@ export function staleCalendarIds(gc = {}, { syncRan, syncFailed, failedIds = [],
   if (!gc.connected || gc.needsReauth || syncFailed || (!syncRan && !recent)) return new Set(enabled.map(c => c.id));
   return new Set([...failedIds, ...enabled.filter(c => c.massDeletePending).map(c => c.id)]);
 }
-
-/** Whether a consultation comes from (or lives in) one of the `stale` calendars. */
-const fromStaleCalendar = (c, stale) => !!c.googleEventId && (stale.has(c.sourceCalendarId) || (!c.sourceCalendarId && stale.size > 0));
 
 /**
  * Send the email reminders whose window is open. Runs only with automatic
@@ -288,7 +307,6 @@ export function useBackgroundJobs({ toast }) {
           // Shown in the Agenda until a sync works for every calendar
           const failed = (stats.errorDetails || []).filter(d => d.failed);
           useStore.getState().setSyncAudit({ lastError: failed.length ? failed.map(d => `${d.calendar}: ${d.message}`).join(' · ') : null });
-          reauthNotified = false;
           if (!cancelled && stats.conflicts > 0) {
             toastRef.current.info(tRef.current.gcal_bg_conflicts.replace('{n}', stats.conflicts));
           }
@@ -296,21 +314,16 @@ export function useBackgroundJobs({ toast }) {
         } catch (e) {
           syncFailed = true;
           useStore.getState().setSyncAudit({ lastError: shortGcalError(e) });
-          if (cancelled) return;
-          if (useStore.getState().config.googleCalendar?.needsReauth) {
-            // Once per session: the sync stops until the user reconnects.
-            if (!reauthNotified) toastRef.current.error(tRef.current.gcal_bg_reauth);
-            reauthNotified = true;
-          } else if (import.meta.env.DEV) {
-            console.warn('[Background sync]', e);
-          }
+          if (import.meta.env.DEV) console.warn('[Background sync]', e);
         }
       }
+      notifyReauth(toastRef.current, tRef.current);
       if (cancelled) return;
       const state = useStore.getState();
       const stale = staleCalendarIds(state.config.googleCalendar, {
         syncRan, syncFailed, failedIds, lastFullSyncAt: state.syncAudit?.lastFullSyncAt,
       });
+      setStaleCalendars(stale);
       const { sent, failed, held } = await runEmailReminders(stale);
       if (held && !staleNotified) {
         staleNotified = true;

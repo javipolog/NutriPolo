@@ -193,6 +193,10 @@ export function isAutoSendable(entry) {
   return entry.state === 'error' && !mayHaveBeenSent(entry.record) && (entry.record?.attempts || 0) < MAX_AUTO_ATTEMPTS;
 }
 
+/** Whether a consultation comes from (or lives in) one of the `stale` calendars (Set of ids, see staleCalendarIds). */
+export const fromStaleCalendar = (c, stale) =>
+  !!c.googleEventId && (stale.has(c.sourceCalendarId) || (!c.sourceCalendarId && stale.size > 0));
+
 export function buildReminderEmail({ consultation, client, config }) {
   const rc = getReminderConfig(config);
   const lang = clientLanguage(client, config);

@@ -179,3 +179,12 @@ export function entrevistaPatch(client, path, value, now = new Date()) {
   }
   return { entrevista: { ...next, fecha: next.fecha || stamp.fecha, updatedAt: stamp.updatedAt } };
 }
+
+// "No" o "ninguna" escrit com a resposta a l'entrevista: no és cap al·lèrgia
+const NONE_RE = /^(no|ning[uú]n[ao]?|cap|none|nada|res)\.?$/i;
+
+/** Al·lèrgies i intoleràncies anotades del client, per a l'avís dels plans i de la fitxa. */
+export function foodAlerts(client) {
+  const clean = (v) => [].concat(v || []).map(x => String(x).trim()).filter(x => x && !NONE_RE.test(x));
+  return { alergias: clean(client?.alergias), intolerancias: clean(client?.intolerancias) };
+}

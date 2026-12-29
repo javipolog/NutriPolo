@@ -11,18 +11,19 @@ import useStore, { todayISO, generateId, errMsg } from '../../stores/store';
 import { useT } from '../../i18n';
 import {
   createPlanificacion, latestPlanificacion, normalizePlanificacion, copyContent, copySections, copyableSections,
-  buildDishIndex, collectOwnRecipes,
+  buildDishIndex, collectOwnRecipes, setPlanTipo,
   normalizeOrder, moveSection, moveSectionTo, isDefaultOrder, SECTION_ORDER,
   emptyOption, emptyDish, isDishEmpty, linesOf, safeUrl, planificacionStats, planFoods, dishKey,
   DEFAULT_CANTIDADES, DEFAULT_CANTIDADES_NOTA, WEEK_DAYS, MENU_SLOTS, MENU_VARIANTS, PLAN_FORMAT,
 } from '../../services/planificacion';
 import { imageFileToDataUrl, foodPhotoDataUrl, planPdfFileName } from '../../services/planPdf';
 import {
-  isDeportiva, pesoKg, DEFAULT_CANTIDADES_DEPORTE, DEFAULT_CANTIDADES_DEPORTE_NOTA, TIPO_DEPORTIVA, TIPO_GENERAL,
+  isDeportiva, pesoKg, DEFAULT_CANTIDADES_DEPORTE, DEFAULT_CANTIDADES_DEPORTE_NOTA,
 } from '../../services/deportiva';
 import { parseDecimal } from '../../services/energia';
 import { foodMatcher, foodImageUrl, productName } from '../../services/foodCatalog';
 import { useFoodLibrary } from '../../hooks/useFoodLibrary';
+import { FoodAlerts } from '../client/FoodAlerts';
 import { PdfPreview } from './PdfPreview';
 import { WebRecipePicker } from './WebRecipePicker';
 import { FoodCatalogPicker } from './FoodCatalogPicker';
@@ -55,10 +56,6 @@ const SECTIONS = [
   { id: 'productos',   icon: ShoppingBasket },
   { id: 'competicion', icon: Trophy, sport: true },
 ];
-
-// La guia de quantitats no s'ha tocat des de la plantilla (es pot canviar per la deportiva sense perdre res)
-const sameGuide = (grupos, defaults) => grupos.length === defaults.length
-  && grupos.every((g, i) => g.titulo === defaults[i].titulo && g.texto === defaults[i].texto);
 
 // ─────────────────────────────────────────────────────────────
 // Productes de la biblioteca com a xips seleccionables
@@ -918,21 +915,8 @@ export const PlanificacionEditor = ({ plan, defaultClientId, basePlan, onClose }
     return () => document.removeEventListener('keydown', onKey);
   }, []);
 
-  // General / deportiva. En passar a deportiva es posa el pes de l'últim
-  // pesatge i, si la guia de quantitats és la de la plantilla, la deportiva.
-  // En tornar a general no es perd res (les seccions esportives s'amaguen).
-  const setTipo = (tipo) => update(f => {
-    if (tipo !== TIPO_DEPORTIVA) return { ...f, tipo: TIPO_GENERAL };
-    const next = { ...f, tipo: TIPO_DEPORTIVA, deporte: { ...(f.deporte || {}) } };
-    if (!String(next.deporte.peso || '').trim() && lastWeight) next.deporte.peso = String(lastWeight.peso);
-    if (sameGuide(f.cantidades.grupos, DEFAULT_CANTIDADES)) {
-      next.cantidades = {
-        nota: f.cantidades.nota === DEFAULT_CANTIDADES_NOTA ? DEFAULT_CANTIDADES_DEPORTE_NOTA : f.cantidades.nota,
-        grupos: DEFAULT_CANTIDADES_DEPORTE.map(g => ({ ...g, id: generateId() })),
-      };
-    }
-    return next;
-  });
+  // General / deportiva, amb el pes de l'últim pesatge
+  const setTipo = (tipo) => update(f => setPlanTipo(f, tipo, { peso: lastWeight?.peso }));
 
   // Copia només les seccions triades d'una altra planificació; la resta no es toca
   const copyFrom = async (id, keys) => {
@@ -1088,6 +1072,7 @@ export const PlanificacionEditor = ({ plan, defaultClientId, basePlan, onClose }
           </>
         )}
       </header>
+      <FoodAlerts client={client} className="px-4 py-2 border-b border-danger/20 shrink-0" />
 
       {!form ? (
         <div className="flex-1 flex items-start justify-center p-10">

@@ -277,9 +277,9 @@ function usePendingReminders(now) {
   const cache = useRef(null);
   return useStore(s => {
     const c = cache.current;
-    if (!c || c.config !== s.config || c.consultations !== s.consultations || c.clients !== s.clients || c.now !== now) {
+    if (!c || c.config !== s.config || c.consultations !== s.consultations || c.clients !== s.clients || c.staleCalendars !== s.staleCalendars || c.now !== now) {
       cache.current = {
-        config: s.config, consultations: s.consultations, clients: s.clients, now,
+        config: s.config, consultations: s.consultations, clients: s.clients, staleCalendars: s.staleCalendars, now,
         value: countPendingReminders(s, now),
       };
     }

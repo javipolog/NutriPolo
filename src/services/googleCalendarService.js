@@ -20,7 +20,7 @@
 
 import { invoke } from '@tauri-apps/api/tauri';
 import useStore, { canPushToCalendar, getLoadFailure, localISODate, inferCalendarPurpose } from '../stores/store';
-import { buildClientIndex, matchPatient, normalizeEmail } from './fuzzyMatcher.js';
+import { buildClientIndex, matchPatient, normalizeEmail, contactsDiffer } from './fuzzyMatcher.js';
 
 /** Sync window: days before / after today. */
 export const SYNC_PAST_DAYS = 30;
@@ -614,8 +614,11 @@ export const googleCalendar = {
         syncErrorFor: undefined,
         syncAttempts: 0,
         remoteDeleted: false,
-        restoreRemote: false,
       };
+      // Reactivated while this write was in flight (it may have cancelled the
+      // event): that request to restore it is still to be sent.
+      const now = useStore.getState().consultations.find(x => x.id === c.id);
+      if (now?.localUpdatedAt === c.localUpdatedAt) fields.restoreRemote = false;
       useStore.getState().updateConsultation(c.id, fields, SYNC);
       return fields;
     } catch (e) {
@@ -932,7 +935,7 @@ export const googleCalendar = {
 
   /**
    * Matching context for one calendar sync: the client index (built once per
-   * clients array, see clientIndex), the names the user dismissed for this
+   * clients array, see clientIndex), the suggestions the user dismissed for this
    * calendar and the thresholds.
    */
   _matchContext(calendarConfig) {
@@ -948,9 +951,8 @@ export const googleCalendar = {
     return {
       calId,
       index: clientIndex(state.clients),
-      dismissed: new Set((state.patientSuggestions || [])
-        .filter(sg => sg.status === 'dismissed' && sg.sourceCalendarId === calId)
-        .map(sg => sg.normalizedName)),
+      dismissed: (state.patientSuggestions || [])
+        .filter(sg => sg.status === 'dismissed' && sg.sourceCalendarId === calId),
       opts: {
         autoThreshold: calendarConfig.fuzzyAutoThreshold ?? 0.92,
         suggestThreshold: calendarConfig.fuzzySuggestThreshold ?? 0.75,
@@ -985,7 +987,9 @@ export const googleCalendar = {
     if (m.result === 'assign') {
       return { fields: { clienteId: m.clienteId, matchStatus: 'exact', matchedVia: m.via, matchScore: 1, ...sys } };
     }
-    if (ctx.dismissed.has(m.normalizedName)) return { fields: { matchStatus: 'dismissed', ...sys } };
+    const dismissed = ctx.dismissed.some(sg => sg.normalizedName === m.normalizedName
+      && !contactsDiffer(sg, { contactEmail: m.contact.email, contactPhone: m.contact.phone }));
+    if (dismissed) return { fields: { matchStatus: 'dismissed', ...sys } };
 
     const candidates = m.candidates.map(c => ({ clienteId: c.clienteId, score: c.score, nombre: c.nombre }));
     const sg = useStore.getState().addPatientSuggestion({
@@ -995,6 +999,7 @@ export const googleCalendar = {
       displayName: m.rawName,
       contactEmail: m.contact.email,
       contactPhone: m.contact.phone,
+      contactMismatch: !!m.contactMismatch,
       firstSeenFecha: timing?.fecha || null,
       firstSeenHora: timing?.hora || null,
       candidates,
@@ -1271,6 +1276,7 @@ export const googleCalendar = {
                 syncError: undefined,
                 syncConflict: true,
                 conflictShadow: { fecha: c.fecha, hora: c.hora, duracion: c.duracion },
+                restoreRemote: false, // its event is alive
               }, SYNC);
               stats.conflicts++;
               handled.add(c.id);

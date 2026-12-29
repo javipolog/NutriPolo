@@ -10,6 +10,7 @@ import { useT, plural } from '../i18n';
 import { SendEmailModal } from './SendEmailModal';
 import { PlanificacionEditor } from './plan/PlanificacionEditor';
 import { FoodsView } from './plan/FoodsView';
+import { FoodAlerts } from './client/FoodAlerts';
 import { WebRecipeList } from './plan/WebRecipePicker';
 import { open as openUrl } from '@tauri-apps/api/shell';
 import { PLAN_FORMAT, planificacionStats } from '../services/planificacion';
@@ -285,6 +286,8 @@ const LegacyPlanEditorModal = ({ plan, defaultClientId, onClose }) => {
             <Input type="date" value={form.fechaFin} onChange={e => set('fechaFin', e.target.value)} />
           </div>
         </div>
+
+        <FoodAlerts client={clients.find(c => c.id === form.clienteId)} className="px-3 py-2 rounded-soft border border-danger/20" />
 
         {/* Objectives */}
         <div>

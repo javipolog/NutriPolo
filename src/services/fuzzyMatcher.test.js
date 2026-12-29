@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
   extractPatientName, fuzzyScore, findBestMatches, normalizePhone, normalizeEmail,
-  extractContacts, isNoiseEvent, buildClientIndex, matchPatient,
+  extractContacts, isNoiseEvent, buildClientIndex, matchPatient, pickSuggestion,
 } from './fuzzyMatcher.js';
 
 // Invented people only: no real patient data in tests.
@@ -155,6 +155,17 @@ describe('matchPatient', () => {
     expect(match({ summary: 'Sara Gil', trusted: false }).result).toBe('review');
   });
 
+  it('never links by name when the event has another phone or email', () => {
+    const other = match({ summary: 'Marcos Prieto', description: 'Tel 655 00 11 22' });
+    expect(other).toMatchObject({ result: 'review', contactMismatch: true, candidates: [{ clienteId: 'c2' }] });
+    expect(match({ summary: 'Lucía Ferrer Soto', attendees: ['otra.lucia@example.com'] })).toMatchObject({ result: 'review', contactMismatch: true });
+    // Almost the same name is not a 1-click confirmation either
+    expect(match({ summary: 'Marco Prieto', description: 'Tel 655 00 11 22' })).toMatchObject({ result: 'review', contactMismatch: true });
+    // Nothing of the same kind to compare, or one that matches: linked as before
+    expect(match({ summary: 'Marcos Prieto', attendees: ['marcos@example.com'] }).result).toBe('assign');
+    expect(match({ summary: 'Lucía Ferrer Soto', description: '600112233 otra@example.com' })).toMatchObject({ result: 'assign', via: 'phone' });
+  });
+
   it('ignores the calendar owner address', () => {
     const m = match({ summary: 'Nuria Campos', attendees: ['lucia.ferrer@example.com'] },
       { ignoreEmails: new Set(['lucia.ferrer@example.com']) });
@@ -164,5 +175,26 @@ describe('matchPatient', () => {
   it('keeps the existing fuzzy scoring', () => {
     expect(fuzzyScore('Ana Ruiz', 'Ana Pérez')).toBeLessThanOrEqual(0.85);
     expect(findBestMatches('Marcos Prieto', CLIENTS).auto?.clienteId).toBe('c2');
+  });
+});
+
+describe('pickSuggestion', () => {
+  const a = { id: 'a', contactPhone: '600000001', contactEmail: '' };
+  const b = { id: 'b', contactPhone: '600000002', contactEmail: '' };
+  const none = { id: 'none', contactPhone: '', contactEmail: '' };
+
+  it('keeps apart people with the same name and another contact', () => {
+    expect(pickSuggestion([a], b)).toBeUndefined();
+    expect(pickSuggestion([a, b], { contactPhone: '600000002' })).toBe(b);
+  });
+
+  it('an event without contact joins only when there is no doubt', () => {
+    expect(pickSuggestion([a], none)).toBe(a);
+    expect(pickSuggestion([a, b], none)).toBeUndefined();
+    expect(pickSuggestion([a, b, none], { contactPhone: '' })).toBe(none);
+  });
+
+  it('does not mix a doubtful match with the others', () => {
+    expect(pickSuggestion([none], { ...a, contactMismatch: true })).toBeUndefined();
   });
 });

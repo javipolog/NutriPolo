@@ -943,6 +943,8 @@ export const TRANSLATIONS = {
     // Patient inbox (v1.10.1)
     inbox_title:             'Nuevos pacientes detectados',
     inbox_occurrences_badge: '×{n} citas',
+    inbox_event_contact:     'Contacto de la cita',
+    inbox_contact_mismatch:  "El teléfono o el correo de la cita no coincide con el de la ficha: puede ser otra persona con el mismo nombre.",
     inbox_at_time:           'a las {time}',
     inbox_other:             'Otro',
     inbox_pick_other_client: 'Elegir otro cliente',
@@ -2562,6 +2564,8 @@ export const TRANSLATIONS = {
     // Patient inbox (v1.10.1)
     inbox_title:             'Pacients nous detectats',
     inbox_occurrences_badge: '×{n} cites',
+    inbox_event_contact:     'Contacte de la cita',
+    inbox_contact_mismatch:  "El telèfon o el correu de la cita no coincideix amb el de la fitxa: pot ser una altra persona amb el mateix nom.",
     inbox_at_time:           'a les {time}',
     inbox_other:             'Un altre',
     inbox_pick_other_client: 'Triar un altre client',
@@ -4183,6 +4187,8 @@ export const TRANSLATIONS = {
     // Patient inbox (v1.10.1)
     inbox_title:             'New patients detected',
     inbox_occurrences_badge: '×{n} appointments',
+    inbox_event_contact:     'Appointment contact',
+    inbox_contact_mismatch:  "The phone or email of the appointment does not match the client's record: it may be another person with the same name.",
     inbox_at_time:           'at {time}',
     inbox_other:             'Other',
     inbox_pick_other_client: 'Choose another client',

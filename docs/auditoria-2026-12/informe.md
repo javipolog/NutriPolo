@@ -2,7 +2,7 @@
 
 La revisión fue de solo lectura.
 
-**Estado (29/12/2026)**: hecho el bloque 1 (A1-A7, borradores en pendiente de cobro, céntimo de las rectificativas y rectificativas repetidas). El resto sigue pendiente.
+**Estado (29/12/2026)**: hechos el bloque 1 (A1-A7, borradores en pendiente de cobro, céntimo de las rectificativas y rectificativas repetidas) y el bloque 2 (A8-A13). El resto sigue pendiente.
 
 **Cómo leerlo**
 

@@ -1,7 +1,7 @@
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
 import { invoke } from '@tauri-apps/api/tauri';
-import { extractPatientName, normalize as fuzzyNormalize, findBestMatches } from '../services/fuzzyMatcher.js';
+import { extractPatientName, normalize as fuzzyNormalize, findBestMatches, pickSuggestion } from '../services/fuzzyMatcher.js';
 import { DEFAULT_REMINDER_CONFIG, reminderSlot } from '../services/reminderService.js';
 import { backupCounts, looksShrunk } from '../services/backupPolicy.js';
 import { PLAN_FORMAT, collectOwnRecipes, mergeOwnRecipes, addMissingRecipes, replaceSeedRecipes } from '../services/planificacion.js';
@@ -1170,6 +1170,24 @@ export function canPushToCalendar(googleCalendarConfig, calendarId) {
   return !!cal && cal.syncMode === 'bidirectional' && cal.purpose !== 'external-clinic' && cal.purpose !== 'personal';
 }
 
+/**
+ * Sync fields of a cancelled consultation the user schedules again. Its event
+ * is cancelled or deleted in Google, and without this the next sync would take
+ * that as a new deletion and remove the consultation: the event is restored
+ * instead. In a calendar NutriPolo cannot write to, a consultation whose event
+ * is gone becomes a local one.
+ */
+function reactivatedSyncFields(googleCalendarConfig, c) {
+  if (!c.googleEventId) return {};
+  const known = (googleCalendarConfig?.calendars || []).some(cal => cal.id === c.sourceCalendarId);
+  if (!known || canPushToCalendar(googleCalendarConfig, c.sourceCalendarId)) {
+    return { restoreRemote: true, remoteDeleted: false };
+  }
+  return c.remoteDeleted
+    ? { googleEventId: undefined, sourceCalendarId: undefined, remoteDeleted: false, detachedFromGoogle: true }
+    : {};
+}
+
 // Undo of a consultation delete: drop its tombstone and ask the next sync to
 // restore the Google event (it may already be deleted there).
 function restoreDeletedConsultation(s, item) {
@@ -1660,6 +1678,10 @@ const useStore = create(
           extra.allDay = false;
         }
 
+        if (!isSyncOp && before?.estado === 'cancelada' && data.estado === 'programada') {
+          Object.assign(extra, reactivatedSyncFields(get().config.googleCalendar, before));
+        }
+
         // Hook: if a user manually changes clienteId on a consultation matched by
         // the sync (pending review, or linked automatically), flip matchStatus to
         // 'manual' and write audit fields.
@@ -1777,18 +1799,19 @@ const useStore = create(
       patientSuggestions: [],
 
       // Add or dedup a patient suggestion for an unrecognised external-clinic event.
-      // Dedup rules:
+      // Dedup rules (see pickSuggestion: two people with the same name and a
+      // different phone or email are never put together):
       //   - pending-confirm + same (calId, normalizedName): increment occurrences
       //   - pending + same (calId, normalizedName) and new entry is pending-confirm:
       //     upgrade existing to pending-confirm with the new suggestedClienteId/topScore
       //   - pending + same (calId, normalizedName): increment occurrences
       addPatientSuggestion: (suggestion) => {
         const incomingStatus = suggestion.status || 'pending';
-        const existing = get().patientSuggestions.find(sg =>
+        const existing = pickSuggestion(get().patientSuggestions.filter(sg =>
           (sg.status === 'pending' || sg.status === 'pending-confirm') &&
           sg.sourceCalendarId === suggestion.sourceCalendarId &&
           sg.normalizedName === suggestion.normalizedName
-        );
+        ), suggestion);
         if (existing) {
           set(s => ({
             patientSuggestions: s.patientSuggestions.map(sg => {
@@ -1797,6 +1820,8 @@ const useStore = create(
               return {
                 ...sg,
                 occurrences: (sg.occurrences || 1) + 1,
+                contactEmail: sg.contactEmail || suggestion.contactEmail,
+                contactPhone: sg.contactPhone || suggestion.contactPhone,
                 ...(upgraded ? {
                   status: 'pending-confirm',
                   suggestedClienteId: suggestion.suggestedClienteId ?? sg.suggestedClienteId,
@@ -2308,6 +2333,9 @@ const useStore = create(
       clientFilters: { estado: 'all', objetivo: 'all' },
       consultationFilters: { dateRange: 'week', locationId: 'all', tipo: 'all', estado: 'all' },
       plansSection: 'plans', // Planes tab: 'plans' | 'foods' | 'recipes'
+      // Google calendars not up to date at the last check (staleCalendarIds), not
+      // saved: their automatic reminders are held and count as pending.
+      staleCalendars: [],
       settingsFocus: null,   // id of the Settings section to scroll to on opening it (not saved)
 
       setCurrentView: (view) => set({ currentView: view }),

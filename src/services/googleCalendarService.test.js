@@ -431,6 +431,68 @@ describe('delete', () => {
   });
 });
 
+describe('reactivating a cancelled appointment', () => {
+  const cancelled = async () => {
+    const c = newConsultation();
+    await googleCalendar.pushConsultation(c.id);
+    tick();
+    useStore.getState().updateConsultation(c.id, { estado: 'cancelada' });
+    await googleCalendar.pushConsultation(c.id);
+    expect(liveEvents()).toHaveLength(0);
+    tick();
+    return c;
+  };
+
+  it('restores the event in the next sync instead of deleting the appointment', async () => {
+    const c = await cancelled();
+    // Offline: only the local change is saved
+    useStore.getState().updateConsultation(c.id, { estado: 'programada' });
+    tick();
+    await googleCalendar.syncAll();
+    expect(consultation(c.id)).toMatchObject({ estado: 'programada', restoreRemote: false });
+    expect(liveEvents()).toHaveLength(1);
+    tick();
+    await googleCalendar.syncAll();
+    expect(consultation(c.id).estado).toBe('programada');
+  });
+
+  it('also when it happens while the cancellation is being sent', async () => {
+    const c = newConsultation();
+    await googleCalendar.pushConsultation(c.id);
+    tick();
+    useStore.getState().updateConsultation(c.id, { estado: 'cancelada' });
+    const update = googleCalendar.updateEvent;
+    vi.spyOn(googleCalendar, 'updateEvent').mockImplementationOnce(async function (...args) {
+      const result = await update.apply(this, args);
+      tick();
+      useStore.getState().updateConsultation(c.id, { estado: 'programada' });
+      return result;
+    });
+    await googleCalendar.pushConsultation(c.id);
+    expect(consultation(c.id).restoreRemote).toBe(true);
+    tick();
+    await googleCalendar.syncAll();
+    expect(consultation(c.id).estado).toBe('programada');
+    expect(liveEvents()).toHaveLength(1);
+  });
+
+  it('keeps it as a local one when the calendar cannot be written', async () => {
+    cal(CLINIC).set('x1', { id: 'x1', summary: 'Ana López', start_datetime: '2026-10-21T09:00:00+02:00', end_datetime: '2026-10-21T10:00:00+02:00', organizer_self: true, updated: stamp() });
+    await googleCalendar.syncAll();
+    const c = useStore.getState().consultations[0];
+    useStore.getState().updateConsultation(c.id, { notasPrivadas: 'Historia clínica' });
+    tick();
+    cal(CLINIC).set('x1', { id: 'x1', status: 'cancelled', start_datetime: '', updated: stamp() });
+    await googleCalendar.syncAll();
+    expect(consultation(c.id)).toMatchObject({ estado: 'cancelada', remoteDeleted: true });
+    tick();
+    useStore.getState().updateConsultation(c.id, { estado: 'programada', notasPrivadas: '' });
+    await googleCalendar.syncAll();
+    expect(consultation(c.id)).toMatchObject({ estado: 'programada', remoteDeleted: false, detachedFromGoogle: true });
+    expect(liveEvents()).toHaveLength(0); // never uploaded to another calendar
+  });
+});
+
 describe('reconnect', () => {
   it('disconnecting and reconnecting does not duplicate anything', async () => {
     const c = newConsultation();
@@ -547,6 +609,28 @@ describe('patient matching', () => {
     expect(open()).toHaveLength(1);
     expect(open()[0].candidates.map(c => c.clienteId).sort()).toEqual(['sara1', 'sara2']);
     expect(stats.suggested).toBe(1);
+  });
+
+  it('keeps apart two people with the same name and different phones', async () => {
+    useStore.setState(s => ({ clients: s.clients.map(c => (c.id === 'marcos' ? { ...c, telefono: '611 22 33 44' } : c)) }));
+    remote('m1', 'Marcos Prieto', { description: 'Tel 655 00 11 22' });
+    remote('n1', 'Nuria Campos', { description: 'Tel 633 44 55 66' });
+    remote('n2', 'Nuria Campos', { description: 'Tel 644 55 66 77' });
+    await sync();
+    expect(byEvent('m1')).toMatchObject({ clienteId: null, matchStatus: 'suggested' });
+    expect(open()).toHaveLength(3);
+    expect(open().find(sg => sg.normalizedName === 'marcos prieto')).toMatchObject({ contactMismatch: true, contactPhone: '655001122' });
+
+    const nuria = (id) => open().find(sg => sg.consultationIds.includes(byEvent(id).id));
+    const client = useStore.getState().createClientFromSuggestion(nuria('n1').id, { nombre: 'Nuria Campos', telefono: '633445566' });
+    expect(byEvent('n1').clienteId).toBe(client.id);
+    expect(byEvent('n2').clienteId).toBeNull();
+
+    // Dismissing one does not hide the other
+    useStore.getState().dismissPatientSuggestion(nuria('n2').id);
+    remote('n3', 'Nuria Campos', { description: 'Tel 677 88 99 00' });
+    await sync();
+    expect(byEvent('n3')).toMatchObject({ clienteId: null, matchStatus: 'suggested' });
   });
 
   it('proposes a fuzzy match without linking it', async () => {

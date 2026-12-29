@@ -315,6 +315,36 @@ const candidate = (index, id, rawName) => {
 };
 
 /**
+ * Whether two sets of contacts belong to different people: they share no
+ * email nor phone, and both have one of the same kind. Nothing to compare
+ * (one of them has no contact) is not a difference.
+ */
+function contactsClash(a, b) {
+  const shares = (x, y) => x.some(v => y.includes(v));
+  if (shares(a.emails, b.emails) || shares(a.phones, b.phones)) return false;
+  return (a.emails.length > 0 && b.emails.length > 0) || (a.phones.length > 0 && b.phones.length > 0);
+}
+
+const list = (...values) => values.filter(Boolean);
+const suggestionContacts = (sg) => ({ emails: list(sg.contactEmail), phones: list(sg.contactPhone) });
+
+/** The same for two patient suggestions ({ contactEmail, contactPhone }). */
+export const contactsDiffer = (a, b) => contactsClash(suggestionContacts(a), suggestionContacts(b));
+
+/**
+ * The open suggestion a new one with the same name belongs to, or undefined
+ * for a new patient. The same contact settles it; an event without contact
+ * only joins when there is a single possible one.
+ */
+export function pickSuggestion(sameName, incoming) {
+  const fits = sameName.filter(sg => !!sg.contactMismatch === !!incoming.contactMismatch && !contactsDiffer(sg, incoming));
+  const shared = fits.find(sg => (incoming.contactEmail && sg.contactEmail === incoming.contactEmail)
+    || (incoming.contactPhone && sg.contactPhone === incoming.contactPhone));
+  if (shared || fits.length === 1) return shared || fits[0];
+  return fits.find(sg => !sg.contactEmail && !sg.contactPhone);
+}
+
+/**
  * Decide which client a Google event belongs to.
  *
  * @param {object} event   { summary, description, attendees?: string[], allDay?, trusted? }
@@ -330,7 +360,8 @@ const candidate = (index, id, rawName) => {
  * }}
  *   assign  → link now (contact or unique exact name, trusted event)
  *   confirm → one strong candidate, shown for a 1-click confirmation
- *   review  → several candidates (same name, shared phone, fuzzy)
+ *   review  → several candidates (same name, shared phone, fuzzy), or one with
+ *             that name but another phone or email (`contactMismatch: true`)
  *   new     → no candidate: offer to create a client
  *   noise   → not an appointment (or no name to look up): nothing to suggest
  */
@@ -382,7 +413,20 @@ function decidePatient(event, index, { autoThreshold = 0.92, suggestThreshold = 
 
   // "Consulta" / "Cita" alone: an appointment, but nothing to look up.
   if (!hasName) return { ...base, result: 'noise' };
-  if (byName.length === 1) return { ...base, result: 'assign', clienteId: byName[0], via: 'name', score: 1 };
+  // Same name, but the event brings a phone or email that is not the client's:
+  // it may be another person, so it is never linked on its own.
+  const clashes = (id) => {
+    const c = index.byId.get(id);
+    return contactsClash({ emails, phones }, {
+      emails: list(normalizeEmail(c?.email)), phones: list(normalizePhone(c?.telefono), normalizePhone(c?.whatsapp)),
+    });
+  };
+  if (byName.length === 1) {
+    if (clashes(byName[0])) {
+      return { ...base, result: 'review', contactMismatch: true, candidates: [candidate(index, byName[0], base.rawName)] };
+    }
+    return { ...base, result: 'assign', clienteId: byName[0], via: 'name', score: 1 };
+  }
   if (byName.length > 1) {
     return { ...base, result: 'review', candidates: byName.map(id => candidate(index, id, base.rawName)) };
   }
@@ -391,6 +435,9 @@ function decidePatient(event, index, { autoThreshold = 0.92, suggestThreshold = 
   if (event?.allDay) return { ...base, result: 'noise' };
 
   const { auto, candidates } = findBestMatches(rawName, index.clients, { autoThreshold, suggestThreshold });
+  if (auto && clashes(auto.clienteId)) {
+    return { ...base, result: 'review', contactMismatch: true, score: auto.score, candidates };
+  }
   if (auto) return { ...base, result: 'confirm', clienteId: auto.clienteId, score: auto.score, candidates };
   if (candidates.length) return { ...base, result: 'review', score: candidates[0].score, candidates };
   return { ...base, result: 'new' };

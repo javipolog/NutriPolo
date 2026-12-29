@@ -39,11 +39,12 @@ export const formatNumber = (value, locale, digits = 2) => (
 /**
  * Number typed by hand (decimal comma or point). The text is kept while the
  * field has the focus, so "99," does not jump back to "99"; every valid value
- * is committed as a number, an empty field as null.
+ * is committed as a number, an empty field as null. `parse`: parseKcal where
+ * "1.500" means thousands.
  */
-export const NumberInput = ({ value, onCommit, locale, digits = 3, className = '', ...props }) => {
+export const NumberInput = ({ value, onCommit, locale, digits = 3, parse = parseDecimal, className = '', ...props }) => {
   const [draft, setDraft] = useState(null);
-  const invalid = draft != null && draft.trim() !== '' && parseDecimal(draft) == null;
+  const invalid = draft != null && draft.trim() !== '' && parse(draft) == null;
   return (
     <input
       type="text"
@@ -54,7 +55,7 @@ export const NumberInput = ({ value, onCommit, locale, digits = 3, className = '
         const v = e.target.value;
         setDraft(v);
         if (!v.trim()) onCommit(null);
-        else if (parseDecimal(v) != null) onCommit(parseDecimal(v));
+        else if (parse(v) != null) onCommit(parse(v));
       }}
       onBlur={() => setDraft(null)}
       aria-invalid={invalid || undefined}

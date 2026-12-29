@@ -11,7 +11,8 @@
  */
 
 import {
-  isDeportiva, normalizeSport, copySport, sessionHasContent, competicionBlocks, TIPO_DEPORTIVA, emptyDeporte,
+  isDeportiva, normalizeSport, copySport, sessionHasContent, competicionBlocks, TIPO_DEPORTIVA, TIPO_GENERAL, emptyDeporte,
+  DEFAULT_CANTIDADES_DEPORTE, DEFAULT_CANTIDADES_DEPORTE_NOTA,
 } from './deportiva';
 
 export const PLAN_FORMAT = 'planificacion';
@@ -107,6 +108,37 @@ export const DEFAULT_CANTIDADES = [
 
 export const DEFAULT_CANTIDADES_NOTA =
   'Esta es la cantidad aproximada de una ración para ti. No es el total diario, sino la cantidad que tienes que poner más o menos cada vez que tomes ese alimento.';
+
+const GUIA_GENERAL = { nota: DEFAULT_CANTIDADES_NOTA, grupos: DEFAULT_CANTIDADES };
+const GUIA_DEPORTE = { nota: DEFAULT_CANTIDADES_DEPORTE_NOTA, grupos: DEFAULT_CANTIDADES_DEPORTE };
+
+/** La guia `from` de la plantilla, si no s'ha tocat, passa a ser la `to`; una de retocada es queda. */
+function swapGuide(cantidades, from, to) {
+  const grupos = cantidades?.grupos || [];
+  const untouched = grupos.length === from.grupos.length
+    && grupos.every((g, i) => g.titulo === from.grupos[i].titulo && g.texto === from.grupos[i].texto);
+  if (!untouched) return cantidades;
+  return {
+    ...cantidades,
+    nota: cantidades.nota === from.nota ? to.nota : cantidades.nota,
+    grupos: to.grupos.map(g => ({ ...g, id: uid() })),
+  };
+}
+
+/**
+ * Canvia una planificació entre general i esportiva. La guia de quantitats de
+ * la plantilla passa a la del tipus nou (les racions d'esportista no es queden
+ * en una dieta general) i, en passar a esportiva, s'hi posa `peso` si no en
+ * tenia. La resta de seccions esportives només s'amaguen.
+ */
+export function setPlanTipo(plan, tipo, { peso } = {}) {
+  if (tipo !== TIPO_DEPORTIVA) {
+    return { ...plan, tipo: TIPO_GENERAL, cantidades: swapGuide(plan.cantidades, GUIA_DEPORTE, GUIA_GENERAL) };
+  }
+  const deporte = { ...(plan.deporte || {}) };
+  if (!String(deporte.peso || '').trim() && peso) deporte.peso = String(peso);
+  return { ...plan, tipo: TIPO_DEPORTIVA, deporte, cantidades: swapGuide(plan.cantidades, GUIA_GENERAL, GUIA_DEPORTE) };
+}
 
 export const DEFAULT_MENU_NOTAS = [
   'Utiliza UNA cucharada (10 ml) de aceite de oliva virgen extra aprox. para todas las comidas',
