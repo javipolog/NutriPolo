@@ -20,7 +20,7 @@
 
 import { invoke } from '@tauri-apps/api/tauri';
 import useStore, { canPushToCalendar, getLoadFailure, localISODate, inferCalendarPurpose } from '../stores/store';
-import { buildClientIndex, matchPatient, normalizeEmail, contactsDiffer } from './fuzzyMatcher.js';
+import { buildClientIndex, matchPatient, normalizeEmail, isDismissed } from './fuzzyMatcher.js';
 
 /** Sync window: days before / after today. */
 export const SYNC_PAST_DAYS = 30;
@@ -988,9 +988,9 @@ export const googleCalendar = {
     if (m.result === 'assign') {
       return { fields: { clienteId: m.clienteId, matchStatus: 'exact', matchedVia: m.via, matchScore: 1, ...sys } };
     }
-    const dismissed = ctx.dismissed.some(sg => sg.normalizedName === m.normalizedName
-      && !contactsDiffer(sg, { contactEmail: m.contact.email, contactPhone: m.contact.phone }));
-    if (dismissed) return { fields: { matchStatus: 'dismissed', ...sys } };
+    if (isDismissed(ctx.dismissed, {
+      normalizedName: m.normalizedName, contactEmail: m.contact.email, contactPhone: m.contact.phone, external: !trusted,
+    })) return { fields: { matchStatus: 'dismissed', ...sys } };
 
     const candidates = m.candidates.map(c => ({ clienteId: c.clienteId, score: c.score, nombre: c.nombre }));
     const sg = useStore.getState().addPatientSuggestion({

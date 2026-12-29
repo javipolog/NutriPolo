@@ -8,6 +8,7 @@ import { buildNextAppointment, nextAppointment } from '../services/dailyWork';
 import { reminderSlot } from '../services/reminderService';
 import { useReminderActions } from '../hooks/useReminderActions';
 import { SendEmailModal } from './SendEmailModal';
+import { ExternalWarning } from './PatientSuggestionsInbox';
 
 const BlockedHourWarning = () => {
   const t = useT();
@@ -265,6 +266,9 @@ export const ConsultationModal = ({ consultation, defaultClientId, defaultDate, 
             <p className="text-sm text-sage-700 mb-2">
               {t.consultation_auto_match_text} <strong>{proposedClient?.nombre || '?'}</strong>
             </p>
+            <div className="mb-2 empty:hidden">
+              <ExternalWarning suggestion={patientSuggestions.find(s => s.id === consultation.suggestedFromId)} showContact />
+            </div>
             <div className="flex gap-2">
               <Button size="sm" variant="primary" onClick={handleInlineConfirm}>
                 {t.inbox_confirm}

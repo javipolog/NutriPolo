@@ -10,6 +10,21 @@ import { useT, plural } from '../i18n';
 // Name as written in the event (older suggestions only have the normalized one).
 const suggestionName = (sg) => sg.displayName || sg.normalizedName || '';
 
+/** Warning on an invitation sent by someone else: its name proves nothing. */
+export const ExternalWarning = ({ suggestion, showContact = false }) => {
+  const t = useT();
+  if (!suggestion?.external) return null;
+  const contact = [suggestion.contactPhone, suggestion.contactEmail].filter(Boolean).join(' · ');
+  return (
+    <div className="text-xs mt-1.5">
+      {showContact && contact && <p className="text-sage-600 break-words">{t.inbox_event_contact}: {contact}</p>}
+      <p className="flex items-start gap-1.5 text-warning-dark">
+        <AlertCircle size={13} className="shrink-0 mt-0.5" aria-hidden="true" /> {t.inbox_external}
+      </p>
+    </div>
+  );
+};
+
 // ── Score bar ─────────────────────────────────────────────────────────────────
 
 function scoreBarColor(score) {
@@ -91,6 +106,7 @@ const AutoMatchCard = ({ suggestion, clients, onConfirm, onOverride, onDismiss }
                 {suggestion.firstSeenHora ? ` ${t.inbox_at_time.replace('{time}', suggestion.firstSeenHora)}` : ''}
               </p>
             )}
+            <ExternalWarning suggestion={suggestion} showContact />
           </div>
 
           <div className="flex items-center gap-1.5 shrink-0">
@@ -202,11 +218,7 @@ const SuggestionCard = ({ suggestion, clients, onLink, onCreate, onDismiss }) =>
                 {t.inbox_event_contact}: {[suggestion.contactPhone, suggestion.contactEmail].filter(Boolean).join(' · ')}
               </p>
             )}
-            {suggestion.external && (
-              <p className="flex items-start gap-1.5 text-xs text-warning-dark mt-1.5">
-                <AlertCircle size={13} className="shrink-0 mt-0.5" aria-hidden="true" /> {t.inbox_external}
-              </p>
-            )}
+            <ExternalWarning suggestion={suggestion} />
             {suggestion.contactMismatch && (
               <p className="flex items-start gap-1.5 text-xs text-warning-dark mt-1.5">
                 <AlertCircle size={13} className="shrink-0 mt-0.5" aria-hidden="true" /> {t.inbox_contact_mismatch}
@@ -374,6 +386,8 @@ export const PatientSuggestionsInbox = () => {
     () => (patientSuggestions || []).filter(sg => sg.status === 'pending-confirm'),
     [patientSuggestions]
   );
+  // "Confirm all" leaves out the invitations from someone else (see confirmAllAutoMatches)
+  const bulkConfirm = pendingConfirm.filter(sg => !sg.external);
   const pendingReview = useMemo(
     () => (patientSuggestions || [])
       .filter(sg => sg.status === 'pending' && sg.candidates?.length > 0)
@@ -409,8 +423,8 @@ export const PatientSuggestionsInbox = () => {
   };
 
   const handleConfirmAll = async () => {
-    if (pendingConfirm.length === 0) return;
-    const names = pendingConfirm
+    if (bulkConfirm.length === 0) return;
+    const names = bulkConfirm
       .map(sg => {
         const proposed = clients.find(c => c.id === sg.suggestedClienteId);
         return proposed ? `${suggestionName(sg)} → ${proposed.nombre}` : null;
@@ -419,7 +433,7 @@ export const PatientSuggestionsInbox = () => {
       .join('\n');
     const ok = await confirm({
       title: t.inbox_confirm_all_title,
-      message: `${plural(t, 'inbox_confirm_all_count', pendingConfirm.length)}:\n\n${names}\n\n${t.inbox_confirm_all_desc}`,
+      message: `${plural(t, 'inbox_confirm_all_count', bulkConfirm.length)}:\n\n${names}\n\n${t.inbox_confirm_all_desc}`,
     });
     if (!ok) return;
     const count = confirmAllAutoMatches();
@@ -483,13 +497,13 @@ export const PatientSuggestionsInbox = () => {
               count={pendingConfirm.length}
               colorClass="text-info"
             />
-            {pendingConfirm.length >= 2 && (
+            {bulkConfirm.length >= 2 && (
               <button
                 onClick={handleConfirmAll}
                 className="flex items-center gap-1.5 px-3 py-1.5 bg-info text-white text-xs font-semibold rounded-button hover:bg-info-dark transition-colors"
               >
                 <CheckCircle2 size={12} />
-                {t.inbox_confirm_all} ({pendingConfirm.length})
+                {t.inbox_confirm_all} ({bulkConfirm.length})
               </button>
             )}
           </div>

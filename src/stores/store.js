@@ -1923,9 +1923,10 @@ const useStore = create(
         get().linkPatientSuggestion(suggestionId, newClienteId);
       },
 
-      // Bulk confirm all pending-confirm suggestions at once
+      // Bulk confirm all pending-confirm suggestions at once, except the
+      // invitations from someone else: those are confirmed one by one
       confirmAllAutoMatches: () => {
-        const pending = get().patientSuggestions.filter(sg => sg.status === 'pending-confirm');
+        const pending = get().patientSuggestions.filter(sg => sg.status === 'pending-confirm' && !sg.external);
         pending.forEach(sg => get().confirmAutoMatch(sg.id));
         return pending.length;
       },

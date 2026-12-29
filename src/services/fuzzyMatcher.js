@@ -332,6 +332,14 @@ const suggestionContacts = (sg) => ({ emails: list(sg.contactEmail), phones: lis
 export const contactsDiffer = (a, b) => contactsClash(suggestionContacts(a), suggestionContacts(b));
 
 /**
+ * Whether the user already dismissed this patient: same name, no other
+ * contact. Dismissing an invitation from someone else (`external`) only
+ * silences other invitations, never the calendar's own appointments.
+ */
+export const isDismissed = (dismissed, incoming) => dismissed.some(sg =>
+  sg.normalizedName === incoming.normalizedName && (!sg.external || !!incoming.external) && !contactsDiffer(sg, incoming));
+
+/**
  * The open suggestion a new one with the same name belongs to, or undefined
  * for a new patient. The same contact settles it; an event without contact
  * only joins when there is a single possible one.

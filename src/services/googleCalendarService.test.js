@@ -607,6 +607,29 @@ describe('patient matching', () => {
     expect(outside.external).toBe(true);
   });
 
+  it('dismissing an outside invitation does not silence the own appointments', async () => {
+    const outsider = { organizer: 'someone@example.net', organizer_self: false };
+    remote('d1', 'Nuria Campos', outsider);
+    await sync();
+    useStore.getState().dismissPatientSuggestion(open()[0].id);
+    remote('d2', 'Nuria Campos');
+    remote('d3', 'Nuria Campos', outsider);
+    await sync();
+    expect(byEvent('d2')).toMatchObject({ matchStatus: 'unknown' });
+    expect(byEvent('d3')).toMatchObject({ matchStatus: 'dismissed' });
+    expect(open()).toHaveLength(1);
+  });
+
+  it('confirming all leaves out the invitations from someone else', async () => {
+    remote('i1', 'Consulta - Marcos Prieto', { organizer: 'someone@example.net', organizer_self: false });
+    await sync();
+    expect(open()[0]).toMatchObject({ status: 'pending-confirm', external: true });
+    expect(useStore.getState().confirmAllAutoMatches()).toBe(0);
+    expect(byEvent('i1').clienteId).toBeNull();
+    useStore.getState().confirmAutoMatch(open()[0].id);
+    expect(byEvent('i1').clienteId).toBe('marcos');
+  });
+
   it('assigns a unique exact name', async () => {
     remote('e1', 'Consulta - Marcos Prieto');
     await sync();
