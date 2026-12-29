@@ -18,14 +18,14 @@ export const isPlanInForce = (plan, today) => plan?.estado === 'activo' && !(pla
 const kind = (plan) => plan.tipo || 'general';
 
 /**
- * Status changes when a plan is delivered: `{ [planId]: estado }`, null when
- * there is nothing to do (only drafts are activated). The client's previous
- * active plan of the same kind (general / sport) is over: it is "completado".
+ * Status changes to have `planId` active: `{ [planId]: estado }`, null when
+ * there is nothing to do. The client's previous active plan of the same kind
+ * (general / sport) is over: it is "completado".
  */
-export function deliverPlan(plans, planId) {
+export function activatePlan(plans, planId) {
   const plan = (plans || []).find(p => p.id === planId);
-  if (!plan || (plan.estado || 'borrador') !== 'borrador') return null;
-  const changes = { [planId]: 'activo' };
+  if (!plan) return null;
+  const changes = plan.estado === 'activo' ? {} : { [planId]: 'activo' };
   if (plan.clienteId) {
     for (const p of plans) {
       if (p.id !== planId && p.clienteId === plan.clienteId && p.estado === 'activo' && kind(p) === kind(plan)) {
@@ -33,5 +33,11 @@ export function deliverPlan(plans, planId) {
       }
     }
   }
-  return changes;
+  return Object.keys(changes).length ? changes : null;
+}
+
+/** The same when a plan is delivered: only a draft is activated by it. */
+export function deliverPlan(plans, planId) {
+  const plan = (plans || []).find(p => p.id === planId);
+  return plan && (plan.estado || 'borrador') === 'borrador' ? activatePlan(plans, planId) : null;
 }

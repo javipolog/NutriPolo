@@ -116,6 +116,17 @@ describe('collected and pending', () => {
     expect(outstanding([partial], [partial, fix('r', 'a', -10)]).pendiente).toBe(30);
     expect(collectedInvoices([{ ...partial, ...paid }, fix('r', 'a', -10, paid)])).toHaveLength(2);
   });
+
+  it('counts a corrective one listed without its original (another period)', () => {
+    const only = (r, original) => outstanding([r], [original, r]);
+    const cancelledPaid = inv('a', 40, { estado: 'anulada', fechaCobro: '2026-03-02', rectificadaPor: ['r'] });
+    expect(only(fix('r', 'a', -40), cancelledPaid)).toEqual({ pendiente: 0, count: 0, devolver: 40 });
+    expect(only(fix('r', 'a', -10), inv('a', 40, paid))).toEqual({ pendiente: 0, count: 0, devolver: 10 });
+    expect(only(fix('r', 'a', 15), inv('a', 40, paid))).toEqual({ pendiente: 15, count: 1, devolver: 0 });
+    // Already settled, or nothing had been paid: nothing to give back
+    expect(only(fix('r', 'a', -40, paid), cancelledPaid)).toEqual({ pendiente: 0, count: 0, devolver: 0 });
+    expect(only(fix('r', 'a', -10), inv('a', 40))).toEqual({ pendiente: 0, count: 0, devolver: 0 });
+  });
 });
 
 describe('income book', () => {

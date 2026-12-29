@@ -763,6 +763,15 @@ describe('daily work', () => {
     expect(S().nutritionPlans).toEqual(plans);
   });
 
+  it('a finished plan set active again replaces the one in force', () => {
+    const plans = [{ id: 'now', clienteId: 'c', estado: 'activo' }, { id: 'old', clienteId: 'c', estado: 'completado' }];
+    useStore.setState({ nutritionPlans: plans });
+    const before = S().activatePlan('old');
+    expect(S().nutritionPlans.map(p => p.estado)).toEqual(['completado', 'activo']);
+    S().setPlansEstado(before);
+    expect(S().nutritionPlans).toEqual(plans);
+  });
+
   it('an alert opens the whole list, and any navigation drops the focus', () => {
     useStore.setState({ selectedClientId: 'c', clientSearch: 'ana', clientFilters: { estado: 'inactivo', objetivo: 'all' } });
     S().openView('clients', { list: 'followups' });

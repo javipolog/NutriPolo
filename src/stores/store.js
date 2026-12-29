@@ -1,7 +1,7 @@
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
 import { invoke } from '@tauri-apps/api/tauri';
-import { deliverPlan } from '../services/planStatus.js';
+import { activatePlan, deliverPlan } from '../services/planStatus.js';
 import { extractPatientName, normalize as fuzzyNormalize, findBestMatches, pickSuggestion } from '../services/fuzzyMatcher.js';
 import { DEFAULT_REMINDER_CONFIG, reminderSlot } from '../services/reminderService.js';
 import { backupCounts, looksShrunk } from '../services/backupPolicy.js';
@@ -2134,11 +2134,12 @@ const useStore = create(
       })),
       // The patient got the plan (see deliverPlan). Returns the statuses it had
       // before, for setPlansEstado to undo it, or null if nothing changed.
-      markPlanDelivered: (id) => {
-        const plans = get().nutritionPlans;
-        const changes = deliverPlan(plans, id);
+      markPlanDelivered: (id) => get()._applyPlanStatus(deliverPlan(get().nutritionPlans, id)),
+      // The same when it is set active by hand, whatever status it had
+      activatePlan: (id) => get()._applyPlanStatus(activatePlan(get().nutritionPlans, id)),
+      _applyPlanStatus: (changes) => {
         if (!changes) return null;
-        const before = Object.fromEntries(plans.filter(p => changes[p.id]).map(p => [p.id, p.estado || 'borrador']));
+        const before = Object.fromEntries(get().nutritionPlans.filter(p => changes[p.id]).map(p => [p.id, p.estado || 'borrador']));
         get().setPlansEstado(changes);
         return before;
       },

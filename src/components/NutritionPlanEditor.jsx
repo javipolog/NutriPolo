@@ -160,6 +160,7 @@ const LegacyPlanEditorModal = ({ plan, defaultClientId, onClose }) => {
   const clients = useStore(s => s.clients);
   const addNutritionPlan = useStore(s => s.addNutritionPlan);
   const updateNutritionPlan = useStore(s => s.updateNutritionPlan);
+  const { activate } = usePlanDelivery();
   const toast = useToast();
   const t = useT();
   const isEdit = !!plan;
@@ -217,13 +218,15 @@ const LegacyPlanEditorModal = ({ plan, defaultClientId, onClose }) => {
         grasas: form.macros.grasas ? parseFloat(form.macros.grasas) : null,
       },
     };
+    let id = plan?.id;
     if (isEdit) {
-      updateNutritionPlan(plan.id, data);
+      updateNutritionPlan(id, data);
       toast.success(t.plan_updated);
     } else {
-      addNutritionPlan(data);
+      id = addNutritionPlan(data).id;
       toast.success(t.plan_created);
     }
+    if (data.estado === 'activo' && plan?.estado !== 'activo') activate(id);
     onClose();
   };
 
@@ -427,7 +430,7 @@ const PlansList = () => {
   const [emailPlan, setEmailPlan] = useState(null);
   const [filterEstado, setFilterEstado] = useState('all');
 
-  const { deliver, offer, onEmailed } = usePlanDelivery();
+  const { activate, offer, onEmailed } = usePlanDelivery();
   useOpenFocused(nutritionPlans, plan => { setEditPlan(plan); setBasePlan(null); setShowModal(true); });
   // Opened from the "planes por vencer" alert: only those
   const expiringOnly = useStore(s => s.viewFocus?.list === 'expiring');
@@ -441,7 +444,7 @@ const PlansList = () => {
   }, [nutritionPlans, filterEstado, expiringOnly]);
 
   const changeEstado = (plan, estado) => {
-    if (estado === 'activo' && (plan.estado || 'borrador') === 'borrador') deliver(plan.id);
+    if (estado === 'activo') activate(plan.id);
     else useStore.getState().setPlansEstado({ [plan.id]: estado });
   };
 

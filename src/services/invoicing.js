@@ -281,7 +281,9 @@ export function collectedInvoices(invoices = []) {
 
 /**
  * What is left to collect of the issued invoices, each with its corrective
- * ones (`all`: every invoice, as a corrective one may be of another period):
+ * ones (`all`: every invoice, as a corrective one may be of another period).
+ * A corrective one whose original is not in `invoices` counts for what is
+ * still to pay or give back of it; of an unpaid invoice there is nothing.
  *   pendiente, count → to collect, and of how many invoices
  *   devolver         → to give back (paid invoices corrected afterwards)
  */
@@ -292,6 +294,7 @@ export function outstanding(invoices = [], all = invoices) {
     if (!isIssued(inv) || !isCorrective(inv)) continue;
     correctives.set(inv.rectificaA, [...(correctives.get(inv.rectificaA) || []), inv]);
   }
+  const listed = new Set(invoices.map(i => i.id));
   const ids = new Set(all.map(i => i.id));
   let pendiente = 0;
   let count = 0;
@@ -299,7 +302,13 @@ export function outstanding(invoices = [], all = invoices) {
   for (const inv of invoices) {
     if (!isIssued(inv) || !countsInTotals(inv)) continue;
     // Counted with its original (on its own only if that is gone)
-    if (isCorrective(inv) && ids.has(inv.rectificaA)) continue;
+    if (isCorrective(inv) && ids.has(inv.rectificaA)) {
+      if (listed.has(inv.rectificaA) || collected.has(inv.id)) continue;
+      const amount = cents(inv.total);
+      if (amount > 0) { pendiente += amount; count++; }
+      else if (collected.has(inv.rectificaA)) devolver -= amount;
+      continue;
+    }
     const net = [inv, ...(correctives.get(inv.id) || [])]
       .reduce((s, i) => s + (collected.has(i.id) ? 0 : cents(i.total ?? i.importe)), 0);
     // A cancelled one never paid may be a cent off (see cancelsInFull)

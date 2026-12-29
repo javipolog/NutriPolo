@@ -873,11 +873,14 @@ export const PlanificacionEditor = ({ plan, defaultClientId, basePlan, onClose }
   const update = (fn) => { setState(s => ({ ...s, form: fn(s.form) })); setDirty(true); };
   const patch = (k, v) => update(f => ({ ...f, [k]: v }));
 
+  const { activate, offer, onEmailed } = usePlanDelivery();
+
   // Torna l'id de la planificació desada
   const save = () => {
     if (!form?.clienteId) return null;
     const data = { ...form, nombre: form.nombre?.trim() || `Planificación ${form.numero || ''}`.trim() };
     let id = savedId;
+    const wasActive = plans.some(p => p.id === id && p.estado === 'activo');
     if (id) {
       updateNutritionPlan(id, data);
       toast.success(t.pf_saved);
@@ -886,6 +889,7 @@ export const PlanificacionEditor = ({ plan, defaultClientId, basePlan, onClose }
       setSavedId(id);
       toast.success(t.pf_created);
     }
+    if (data.estado === 'activo' && !wasActive) activate(id);
     // Els plats escrits o retocats a mà queden a "Mis recetas"; els que no
     // han canviat no, perquè una recepta esborrada de la llista no hi torni
     rememberRecipes(collectOwnRecipes(data, webRecipes).filter(r => !baselineRef.current.has(JSON.stringify(r))));
@@ -895,7 +899,6 @@ export const PlanificacionEditor = ({ plan, defaultClientId, basePlan, onClose }
   };
 
   // L'estat també canvia fora del formulari: en enviar-la (o en desfer-ho)
-  const { offer, onEmailed } = usePlanDelivery();
   const storedEstado = plans.find(p => p.id === savedId)?.estado;
   useEffect(() => {
     if (storedEstado) setState(s => (s.form && s.form.estado !== storedEstado ? { ...s, form: { ...s.form, estado: storedEstado } } : s));

@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { isPlanInForce, deliverPlan } from './planStatus';
+import { isPlanInForce, activatePlan, deliverPlan } from './planStatus';
 
 describe('isPlanInForce', () => {
   it('needs to be active and not past its end', () => {
@@ -27,6 +27,14 @@ describe('deliverPlan', () => {
     expect(deliverPlan(plans, 'old')).toBeNull();
     expect(deliverPlan(plans, 'done')).toBeNull();
     expect(deliverPlan(plans, 'missing')).toBeNull();
+  });
+
+  it('activating by hand closes the previous one too, whatever the status was', () => {
+    expect(activatePlan(plans, 'done')).toEqual({ done: 'activo', old: 'completado' });
+    // Saved as active from the editor: only the previous one is left to close
+    expect(activatePlan([...plans, { id: 'saved', clienteId: 'c1', estado: 'activo' }], 'saved')).toEqual({ old: 'completado' });
+    expect(activatePlan(plans, 'old')).toBeNull();
+    expect(activatePlan(plans, 'missing')).toBeNull();
   });
 
   it('a plan without client touches no other', () => {

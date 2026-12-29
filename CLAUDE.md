@@ -257,7 +257,7 @@ fn cancel_quit()                                      // el JS es queda obert (c
 ### Dia a dia (Inici i cites)
 - «Citas por cerrar» (`appointmentsToClose`): cites acabades que encara són `programada` i tenen pacient. Es tanquen amb `setConsultationsEstado`, que no toca `localUpdatedAt` (Google no té aquest estat); l'última visita, els seguiments i el que queda per facturar només compten les `completada`
 - «Próxima cita» a la fitxa de la cita crea la cita en desar (`buildNextAppointment`: mateix client, lloc i durada; després d'una primera visita, «Seguimiento»). El camp antic `proximaCita` només es llegeix, per oferir la data que hi havia anotada
-- Estat dels plans: neixen `borrador`; en enviar-los per email passen a `activo` i l'anterior del mateix client i tipus a `completado` (`deliverPlan`, amb Desfer). En baixar el PDF o desar-lo a la fitxa només s'ofereix. «Planes activos» compta els vigents (`isPlanInForce`: actius i sense data de fi passada)
+- Estat dels plans: neixen `borrador`; en enviar-los per email passen a `activo` i l'anterior del mateix client i tipus a `completado` (`deliverPlan`, amb Desfer); posar-ne un en actiu a mà, a la llista o a l'editor, també tanca l'anterior (`activatePlan`). En baixar el PDF o desar-lo a la fitxa només s'ofereix. «Planes activos» compta els vigents (`isPlanInForce`: actius i sense data de fi passada)
 
 ### Gestio d'Estat
 - **Zustand** amb persistencia automatica al filesystem via Tauri, per parts (vegeu Persistencia de Dades)
